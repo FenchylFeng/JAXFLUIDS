@@ -1,4 +1,5 @@
 from typing import Any, Dict, Tuple
+import math
 
 from jaxfluids.unit_handler import UnitHandler
 from jaxfluids.stencils import DICT_SPATIAL_RECONSTRUCTION, \
@@ -190,6 +191,20 @@ def read_high_order_godunov(
         transport_velocity=transport_velocity,
         minimum_speed_of_sound=minimum_speed_of_sound)
 
+    cvisc = get_setup_value(
+        godunov_dict, "cvisc", get_path_to_key(path_godunov, "cvisc"), float,
+        is_optional=True, default_value=0.0)
+    if not math.isfinite(cvisc) or cvisc < 0.0:
+        raise ValueError("godunov.cvisc must be finite and nonnegative")
+
+    smoothing_velocity = get_setup_value(
+        godunov_dict, "cvisc_smoothing_velocity",
+        get_path_to_key(path_godunov, "cvisc_smoothing_velocity"), float,
+        is_optional=True, default_value=0.0)
+    if not math.isfinite(smoothing_velocity) or smoothing_velocity < 0.0:
+        raise ValueError("godunov.cvisc_smoothing_velocity must be finite and nonnegative")
+    smoothing_velocity = unit_handler.non_dimensionalize(smoothing_velocity, "velocity")
+
     godunov_setup = HighOrderGodunovSetup(
         riemann_solver,
         signal_speed,
@@ -197,7 +212,16 @@ def read_high_order_godunov(
         split_reconstruction_setup,
         reconstruction_variable,
         frozen_state,
-        catum_setup
+        catum_setup,
+        get_setup_value(godunov_dict, "smooth_eta",
+                        get_path_to_key(path_godunov, "smooth_eta"), float,
+                        is_optional=True, default_value=getattr(riemann_solver, "default_smooth_eta", 0.01),
+                        numerical_value_condition=(">", 0.0)),
+        cvisc=cvisc,
+        cvisc_smoothing_velocity=smoothing_velocity,
+        is_double_flux=get_setup_value(
+            godunov_dict, "is_double_flux", get_path_to_key(path_godunov, "is_double_flux"),
+            bool, is_optional=True, default_value=False),
     )
 
     return godunov_setup, required_halos
@@ -340,6 +364,10 @@ def read_convective_fluxes(
         is_optional=is_optional, default_value="GODUNOV",
         possible_string_values=TUPLE_CONVECTIVE_SOLVER)
     convective_solver = DICT_CONVECTIVE_SOLVER[convective_solver_str]
+    if convective_solver_str != "GODUNOV":
+        godunov_dict = convective_fluxes_dict.get("godunov")
+        if isinstance(godunov_dict, dict) and godunov_dict.get("is_double_flux"):
+            raise ValueError("godunov.is_double_flux requires convective_solver=GODUNOV")
 
     godunov_setup = flux_splitting_setup = aldm_setup = None
     central_scheme_setup = None

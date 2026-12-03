@@ -6,6 +6,8 @@ from jaxfluids.solvers.riemann_solvers.HLLCLM import HLLCLM
 from jaxfluids.solvers.riemann_solvers.Rusanov import Rusanov
 from jaxfluids.solvers.riemann_solvers.AUSMP import AUSMP
 from jaxfluids.solvers.riemann_solvers.CATUM import CATUM
+from jaxfluids.solvers.riemann_solvers.smooth import SmoothRusanov, SmoothHLL, SmoothHLLC
+from jaxfluids.solvers.riemann_solvers.sigmoid_hllc import SigmoidHLLC
 
 from jaxfluids.solvers.riemann_solvers.signal_speeds import (
     signal_speed_Arithmetic, signal_speed_Rusanov, 
@@ -14,12 +16,16 @@ from jaxfluids.solvers.riemann_solvers.signal_speeds import (
 
 
 DICT_RIEMANN_SOLVER ={
+    'HLLC-SIGMOID': SigmoidHLLC,
     'LAX-FRIEDRICHS': LaxFriedrichs,
     'HLL': HLL,
     'HLLC': HLLC,
     'HLLC_SIMPLEALPHA': HLLC_SIMPLEALPHA,
     'HLLC-LM': HLLCLM,
     'RUSANOV': Rusanov,
+    'RUSANOV-SMOOTH': SmoothRusanov,
+    'HLL-SMOOTH': SmoothHLL,
+    'HLLC-SMOOTH': SmoothHLLC,
     'AUSMP': AUSMP,
     'CATUM': CATUM,
 }

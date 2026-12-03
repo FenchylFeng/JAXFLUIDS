@@ -45,7 +45,7 @@ class DiffuseFourEquationMixture(Mixture):
             pi_vec.append(material.pb)
             Pi_vec.append(material.gamma * material.pb / (material.gamma - 1.0))
             cp_vec.append(material.cp)
-            cv_vec.append(material.cv)
+            cv_vec.append(material.cp / material.gamma)
             bulk_viscosity.append(material.bulk_viscosity)
 
         if self.number_fluids == 2:
@@ -59,6 +59,8 @@ class DiffuseFourEquationMixture(Mixture):
         self.Pi_vec = jnp.array(Pi_vec).reshape(-1,1,1,1)
         self.cp_vec = jnp.array(cp_vec).reshape(-1,1,1,1)
         self.cv_vec = jnp.array(cv_vec).reshape(-1,1,1,1)
+        self.R_vec = jnp.array([material.R for material in self.materials.values()]).reshape(-1,1,1,1)
+        self.inverse_R = tuple(1.0 / material.R for material in self.materials.values())
 
         self.bulk_viscosity = jnp.array(bulk_viscosity)
         
@@ -85,6 +87,12 @@ class DiffuseFourEquationMixture(Mixture):
 
     def get_mass_fractions(self, alpha_rho_i: Array) -> Array:
         return alpha_rho_i / jnp.sum(alpha_rho_i, axis=0, keepdims=True)
+
+    def get_ideal_gas_energy_coefficient(self, partial_densities: Array) -> Array:
+        """Return beta in rho*e = beta*p for an ideal-gas 4EQM mixture."""
+        volumetric_cv = jnp.sum(partial_densities * self.cv_vec, axis=0)
+        volumetric_R = jnp.sum(partial_densities * self.R_vec, axis=0)
+        return volumetric_cv / volumetric_R
 
     def get_volume_fractions_from_pressure_temperature(
             self,
@@ -182,6 +190,10 @@ class DiffuseFourEquationMixture(Mixture):
         """Computes temperature from pressure and density.
         T = T(p, rho)
 
+        At common pressure and temperature, rho*T = sum(alpha_k*(p+pb_k)/R_k).
+        For ideal gases this gives R_mix = 1/sum(alpha_k/R_k) = sum(Y_k*R_k),
+        with mass-specific, nondimensional phase gas constants R_k.
+
         :param p: Pressure buffer
         :type p: Array
         :param rho: Density buffer
@@ -189,9 +201,13 @@ class DiffuseFourEquationMixture(Mixture):
         :return: Temperature buffer
         :rtype: Array
         """
-        gamma, pb = self.compute_mixture_EOS_params(alpha_i)
-        R = 1 # TODO
-        return ( p + pb ) / ( rho * R )
+        alpha_last = 1.0
+        rho_T = 0.0
+        for ii in range(self.number_fluids - 1):
+            alpha_last = alpha_last - alpha_i[ii]
+            rho_T = rho_T + alpha_i[ii] * (p + self.pi_vec[ii]) * self.inverse_R[ii]
+        rho_T = rho_T + alpha_last * (p + self.pi_vec[-1]) * self.inverse_R[-1]
+        return rho_T / rho
 
     def get_temperature_from_density_and_pressure(
             self,
@@ -231,7 +247,7 @@ class DiffuseFourEquationMixture(Mixture):
         return jnp.sum(e_k * mass_fractions, axis=0)
 
     def get_phasic_energy(self, p: Array, T: Array) -> Array:
-        """Computes (volume-specific) internal energy
+        r"""Computes (volume-specific) internal energy
         for each phase in a diffuse mixture.
 
         rho_i e_i = (p + \gamma_i pb_i) / (\gamma_i - 1)

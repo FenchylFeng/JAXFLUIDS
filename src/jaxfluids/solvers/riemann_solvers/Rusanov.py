@@ -42,12 +42,47 @@ class Rusanov(RiemannSolver):
         fluxes_L = self.equation_manager.get_fluxes_xi(primitives_L, conservatives_L, axis)
         fluxes_R = self.equation_manager.get_fluxes_xi(primitives_R, conservatives_R, axis)
 
-        fluxes_xi = 0.5 * (fluxes_L + fluxes_R) - 0.5 * alpha * (conservatives_R - conservatives_L)
+        fluxes_xi = 0.5 * fluxes_L + 0.5 * fluxes_R - (0.5 * alpha) * (conservatives_R - conservatives_L)
 
         return fluxes_xi, None, None
 
-    def _solve_riemann_problem_xi_diffuse_four_equation():
-        raise NotImplementedError
+    def _solve_riemann_problem_xi_diffuse_four_equation(
+            self,
+            primitives_L: Array,
+            primitives_R: Array,
+            conservatives_L: Array,
+            conservatives_R: Array,
+            axis: int,
+            frozen_eos: Array = None,
+            **kwargs
+        ) -> Tuple[Array, Array, None]:
+        """Local Lax-Friedrichs flux using the four-equation mixture EOS."""
+        if self.is_surface_tension:
+            raise NotImplementedError("4EQM Rusanov does not support surface tension.")
+
+        u_L = primitives_L[self.ids_velocity[axis]]
+        u_R = primitives_R[self.ids_velocity[axis]]
+        c_L = self.material_manager.get_speed_of_sound(
+            pressure=primitives_L[self.ids_energy],
+            partial_densities=primitives_L[self.s_mass])
+        c_R = self.material_manager.get_speed_of_sound(
+            pressure=primitives_R[self.ids_energy],
+            partial_densities=primitives_R[self.s_mass])
+        speed = jnp.maximum(jnp.abs(u_L) + c_L, jnp.abs(u_R) + c_R)
+        flux_L = self.equation_manager.get_fluxes_xi(primitives_L, conservatives_L, axis)
+        flux_R = self.equation_manager.get_fluxes_xi(primitives_R, conservatives_R, axis)
+        # Scale before addition: the unscaled sum can overflow although the
+        # mean and its derivative are representable. No wave-speed freezing.
+        flux = .5 * flux_L + .5 * flux_R - (.5 * speed) * (conservatives_R - conservatives_L)
+        if frozen_eos is not None:
+            shift_L = self._frozen_energy_shift_4eqm(primitives_L, frozen_eos)
+            shift_R = self._frozen_energy_shift_4eqm(primitives_R, frozen_eos)
+            energy = (flux[self.ids_energy] + (.5 * u_L) * shift_L + (.5 * u_R) * shift_R
+                      - (.5 * speed) * (shift_R - shift_L))
+            flux = jnp.concatenate((flux[:self.ids_energy], energy), axis=0)
+
+        # Required by the diffuse-interface positivity limiter, as in 5EQM.
+        return flux, .5 * u_L + .5 * u_R, None
 
     def _solve_riemann_problem_xi_diffuse_five_equation(
             self, 
@@ -79,9 +114,9 @@ class Rusanov(RiemannSolver):
         fluxes_L = self.equation_manager.get_fluxes_xi(primitives_L, conservatives_L, axis)
         fluxes_R = self.equation_manager.get_fluxes_xi(primitives_R, conservatives_R, axis)
 
-        fluxes_xi = 0.5 * (fluxes_L + fluxes_R) - 0.5 * alpha * (conservatives_R - conservatives_L)
+        fluxes_xi = 0.5 * fluxes_L + 0.5 * fluxes_R - (0.5 * alpha) * (conservatives_R - conservatives_L)
 
-        u_hat = 0.5 * (u_L + u_R)
+        u_hat = 0.5 * u_L + 0.5 * u_R
 
         if self.is_surface_tension:
             raise NotImplementedError

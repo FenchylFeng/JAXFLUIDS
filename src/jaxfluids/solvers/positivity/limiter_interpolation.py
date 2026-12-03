@@ -49,7 +49,7 @@ class PositivityLimiterInterpolation:
     
 
     def get_limit_ids(self,):
-        if self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        if self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             limit_ids = jnp.array([*self.ids_mass, self.ids_energy, *self.ids_volume_fraction])
         elif self.equation_type == "DIFFUSE-INTERFACE-4EQM":
             limit_ids = jnp.array([*self.ids_mass, self.ids_energy])
@@ -65,10 +65,10 @@ class PositivityLimiterInterpolation:
 
     def apply_limiter(self, mask: Array, primitives_xi_j: Array, primitives_weno1_xi_j: Array) -> Array:
         if self.limit_velocity:
-            primitives_xi_j = primitives_xi_j * (1 - mask) + primitives_weno1_xi_j * mask
+            primitives_xi_j = jnp.where(mask, primitives_weno1_xi_j, primitives_xi_j)
         else:
             primitives_xi_j = primitives_xi_j.at[self.limit_ids].set(
-                primitives_xi_j[self.limit_ids] * (1 - mask) + primitives_weno1_xi_j[self.limit_ids] * mask
+                jnp.where(mask, primitives_weno1_xi_j[self.limit_ids], primitives_xi_j[self.limit_ids])
             )
     
         return primitives_xi_j
@@ -116,7 +116,13 @@ class PositivityLimiterInterpolation:
         else:
             apertures_xi_mask = 1
 
-        if self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        # A NaN never satisfies a threshold comparison. Reject nonfinite
+        # reconstructed velocities as well, even when limit_velocity=False.
+        invalid = ~jnp.all(jnp.isfinite(primitives_xi_j), axis=0)
+        counter += jnp.sum(invalid * apertures_xi_mask)
+        primitives_xi_j = jnp.where(invalid, primitives_weno1_xi_j, primitives_xi_j)
+
+        if self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             alpharho_j = primitives_xi_j[self.s_mass]
             alpha_j = primitives_xi_j[self.s_volume_fraction]
 
@@ -203,6 +209,15 @@ class PositivityLimiterInterpolation:
         else:
             raise NotImplementedError
 
+        invalid = ~jnp.all(jnp.isfinite(primitives_xi_j), axis=0)
+        if self.equation_type == "DIFFUSE-INTERFACE-4EQM":
+            tolerance = 100*jnp.finfo(primitives_xi_j.dtype).eps*jnp.maximum(
+                1.0, jnp.sum(jnp.abs(primitives_xi_j[self.s_mass]), axis=0))
+            invalid |= (primitives_xi_j[self.s_mass] < -tolerance).any(axis=0)
+            invalid |= jnp.sum(primitives_xi_j[self.s_mass], axis=0) < self.eps.density
+            pb = self.material_manager.get_phase_background_pressure()
+            invalid |= (primitives_xi_j[self.ids_energy] + pb < self.eps.pressure).any(axis=0)
+        primitives_xi_j = jnp.where(invalid & (apertures_xi_mask > 0), jnp.nan, primitives_xi_j)
         conservative_xi_j = self.equation_manager.get_conservatives_from_primitives(primitives_xi_j)
 
         return conservative_xi_j, primitives_xi_j, counter
@@ -241,7 +256,7 @@ class PositivityLimiterInterpolation:
             primitives, axis, j, dx=cell_sizes[axis])
         counter = 0
         
-        if self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        if self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             alpharho_j = primitives_xi_j[self.s_mass]
             alpha_j = primitives_xi_j[self.s_volume_fraction]
 

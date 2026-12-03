@@ -46,6 +46,15 @@ class DiffusionSharpeningSetup(NamedTuple):
     mobility_model: str
     acdi_threshold: float
     volume_fraction_threshold: float
+
+class MolecularDiffusionSetup(NamedTuple):
+    """Binary ideal-gas Thornber (2018) transport; stored coefficients are nondimensional."""
+    is_active: bool = False
+    diffusivity: float = 0.0
+    temperature_reference: float = 1.0
+    pressure_reference: float = 1.0
+    temperature_exponent: float = 0.0
+    pressure_exponent: float = 0.0
     
 class DiffuseInterfaceSetup(NamedTuple):
     model: str
@@ -55,3 +64,4 @@ class DiffuseInterfaceSetup(NamedTuple):
     interface_compression: InterfaceCompressionSetup
     thinc: THINCSetup
     diffusion_sharpening: DiffusionSharpeningSetup
+    molecular_diffusion: MolecularDiffusionSetup = MolecularDiffusionSetup()

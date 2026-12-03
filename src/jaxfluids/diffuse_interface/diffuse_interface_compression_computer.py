@@ -86,7 +86,7 @@ class DiffuseInterfaceCompressionComputer:
         self.sigma = self.material_manager.get_sigma()
         # TODO
         equation_type = equation_information.equation_type
-        if equation_type == "DIFFUSE-INTERFACE-5EQM":
+        if equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             self.gamma_l = self.material_manager.diffuse_5eqm_mixture.gamma[0]
             self.gamma_g = self.material_manager.diffuse_5eqm_mixture.gamma[1]
             self.Gamma_l = self.material_manager.diffuse_5eqm_mixture.one_gamma_[0]

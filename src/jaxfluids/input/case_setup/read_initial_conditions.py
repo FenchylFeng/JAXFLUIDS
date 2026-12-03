@@ -418,7 +418,7 @@ def read_primitives(
         initial_condition_primitives = InitialConditionPrimitivesLevelset(
             **initial_condition_primitives_dict)
 
-    elif equation_information.diffuse_interface_model in ("5EQM",):
+    elif equation_information.diffuse_interface_model in ("5EQM", "Thornber"):
         init_cond_primitive_keys = list(initial_condition_primitives_case_setup.keys())
 
         if collections.Counter(init_cond_primitive_keys) \

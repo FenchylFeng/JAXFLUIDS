@@ -69,7 +69,7 @@ class MaterialManager:
             self.diffuse_4eqm_mixture = DiffuseFourEquationMixture(
                 unit_handler, diffuse_mixture_setup)
 
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             diffuse_mixture_setup: DiffuseMixtureSetup = material_manager_setup.diffuse_mixture
             self.diffuse_5eqm_mixture = DiffuseFiveEquationMixture(
                 unit_handler, diffuse_mixture_setup)
@@ -108,7 +108,7 @@ class MaterialManager:
         elif self.equation_type == "DIFFUSE-INTERFACE-4EQM":
             raise NotImplementedError
         
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             if volume_fractions is None:
                 volume_fractions = primitives[self.s_volume_fraction]
             thermal_conductivity = self.diffuse_5eqm_mixture.get_thermal_conductivity(
@@ -143,7 +143,7 @@ class MaterialManager:
         elif self.equation_type == "DIFFUSE-INTERFACE-4EQM":
             raise NotImplementedError
         
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             if volume_fractions is None:
                 volume_fractions = primitives[self.s_volume_fraction]
             dynamic_viscosity = self.diffuse_5eqm_mixture.get_dynamic_viscosity(
@@ -178,7 +178,7 @@ class MaterialManager:
         elif self.equation_type == "DIFFUSE-INTERFACE-4EQM":
             raise NotImplementedError
         
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             if volume_fractions is None:
                 volume_fractions = primitives[self.s_volume_fraction]
             bulk_viscosity = self.diffuse_5eqm_mixture.get_bulk_viscosity(
@@ -223,7 +223,7 @@ class MaterialManager:
             speed_of_sound = self.diffuse_4eqm_mixture.get_speed_of_sound(
                 pressure, partial_densities)
         
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             if pressure is None:
                 pressure = primitives[self.ids_energy]
             if partial_densities is None and primitives is not None:
@@ -252,6 +252,9 @@ class MaterialManager:
 
         return speed_of_sound_liquid
 
+    def get_ideal_gas_energy_coefficient(self, partial_densities: Array) -> Array:
+        return self.diffuse_4eqm_mixture.get_ideal_gas_energy_coefficient(partial_densities)
+
     def get_pressure(
             self,
             e: Array,
@@ -265,7 +268,7 @@ class MaterialManager:
 
         if self.levelset_model == "FLUID-FLUID":
             pressure = self.levelset_mixture.get_pressure(e, rho)
-        elif self.diffuse_interface_model == "5EQM":
+        elif self.diffuse_interface_model in ("5EQM", "Thornber"):
             rho = self.diffuse_5eqm_mixture.get_density(alpha_rho_i) if rho is None else rho
             pressure = self.diffuse_5eqm_mixture.get_pressure(e, rho, alpha_i)
         elif self.diffuse_interface_model == "4EQM":
@@ -282,6 +285,7 @@ class MaterialManager:
             density: Array = None,
             volume_fractions: Array = None,
             mass_fractions: Array = None,
+            partial_densities: Array = None,
         ) -> Array:
 
         if self.equation_type == "SINGLE-PHASE":
@@ -312,15 +316,25 @@ class MaterialManager:
                 pressure,
                 mass_fractions)
         
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             if pressure is None:
                 pressure = primitives[self.ids_energy]
+            if partial_densities is None and primitives is not None:
+                partial_densities = primitives[self.s_mass]
             if density is None:
-                density = self.get_density(primitives)            
+                density = self.diffuse_5eqm_mixture.get_density(partial_densities)
+            if mass_fractions is None:
+                if partial_densities is None:
+                    raise ValueError(
+                        "5EQM temperature calculation requires either primitives, "
+                        "partial_densities, or mass_fractions."
+                    )
+                mass_fractions = self.diffuse_5eqm_mixture.get_mass_fractions(
+                    partial_densities)
             temperature = self.diffuse_5eqm_mixture.get_temperature(
                 pressure,
                 density,
-                primitives[self.s_volume_fraction] if volume_fractions is None else volume_fractions)
+                mass_fractions)
 
         else:
             raise NotImplementedError            
@@ -339,7 +353,7 @@ class MaterialManager:
         # Specific internal energy
         if self.levelset_model == "FLUID-FLUID":
             energy = self.levelset_mixture.get_specific_energy(p, rho)
-        elif self.diffuse_interface_model == "5EQM":
+        elif self.diffuse_interface_model in ("5EQM", "Thornber"):
             rho = self.diffuse_5eqm_mixture.get_density(alpha_rho_i) if rho is None else rho
             energy = self.diffuse_5eqm_mixture.get_specific_energy(p, rho, alpha_i)
         elif self.diffuse_interface_model == "4EQM":
@@ -362,7 +376,7 @@ class MaterialManager:
         # Total energy per unit volume
         if self.levelset_model == "FLUID-FLUID":
             total_energy = self.levelset_mixture.get_total_energy(p, velocity_vec, rho)
-        elif self.diffuse_interface_model == "5EQM":
+        elif self.diffuse_interface_model in ("5EQM", "Thornber"):
             rho = self.diffuse_5eqm_mixture.get_density(alpha_rho_i) if rho is None else rho
             total_energy = self.diffuse_5eqm_mixture.get_total_energy(p, rho, velocity_vec, alpha_i)
         elif self.diffuse_interface_model == "4EQM":
@@ -385,7 +399,7 @@ class MaterialManager:
         # Total specific enthalpy
         if self.levelset_model == "FLUID-FLUID":
             total_enthalpy = self.levelset_mixture.get_total_enthalpy(p, velocity_vec, rho)
-        elif self.diffuse_interface_model == "5EQM":
+        elif self.diffuse_interface_model in ("5EQM", "Thornber"):
             rho = self.diffuse_5eqm_mixture.get_density(alpha_rho_i) if rho is None else rho
             total_enthalpy = self.diffuse_5eqm_mixture.get_total_enthalpy(p, rho, velocity_vec, alpha_i)
         elif self.diffuse_interface_model == "4EQM":
@@ -406,7 +420,7 @@ class MaterialManager:
 
         if self.levelset_model == "FLUID-FLUID":
             psi = self.levelset_mixture.get_psi(p, rho)
-        elif self.diffuse_interface_model == "5EQM":
+        elif self.diffuse_interface_model in ("5EQM", "Thornber"):
             rho = self.diffuse_5eqm_mixture.get_density(alpha_rho_i) if rho is None else rho
             psi = self.diffuse_5eqm_mixture.get_psi(p, rho, alpha_i)
         elif self.diffuse_interface_model == "4EQM":
@@ -426,7 +440,7 @@ class MaterialManager:
 
         if self.levelset_model == "FLUID-FLUID":
             grueneisen = self.levelset_mixture.get_grueneisen(rho)
-        elif self.diffuse_interface_model == "5EQM":
+        elif self.diffuse_interface_model in ("5EQM", "Thornber"):
             rho = self.diffuse_5eqm_mixture.get_density(alpha_rho_i) if rho is None else rho
             grueneisen = self.diffuse_5eqm_mixture.get_grueneisen(rho, alpha_i)
         elif self.diffuse_interface_model == "4EQM":
@@ -450,7 +464,7 @@ class MaterialManager:
         elif self.equation_type == "DIFFUSE-INTERFACE-4EQM":
             density = self.diffuse_4eqm_mixture.get_density(primitives[self.s_mass])
         
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             density = self.diffuse_5eqm_mixture.get_density(primitives[self.s_mass])
 
        
@@ -478,7 +492,7 @@ class MaterialManager:
         elif self.equation_type == "DIFFUSE-INTERFACE-4EQM":
             raise NotImplementedError
         
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             raise NotImplementedError
 
         else:
@@ -504,7 +518,7 @@ class MaterialManager:
 
         if self.levelset_model == "FLUID-FLUID":
             gamma = self.levelset_mixture.get_gamma()
-        elif self.diffuse_interface_model == "5EQM":
+        elif self.diffuse_interface_model in ("5EQM", "Thornber"):
             gamma, _ = self.diffuse_5eqm_mixture.compute_mixture_EOS_params(alpha_i)
         elif self.diffuse_interface_model == "4EQM":
             raise NotImplementedError
@@ -533,7 +547,7 @@ class MaterialManager:
         elif self.equation_type == "DIFFUSE-INTERFACE-4EQM":
             sigma = self.diffuse_4eqm_mixture.get_sigma()
         
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             sigma = self.diffuse_5eqm_mixture.get_sigma()
 
         else:
@@ -550,9 +564,12 @@ class MaterialManager:
         # TODO RENAME
         if self.levelset_model == "FLUID-FLUID":
             R = self.levelset_mixture.get_R()
-        elif self.diffuse_interface_model == "5EQM":
-            # TODO
-            R = 1
+        elif self.diffuse_interface_model in ("5EQM", "Thornber"):
+            if Y_i is None:
+                raise ValueError(
+                    "5EQM specific gas constant calculation requires mass fractions Y_i."
+                )
+            R = self.diffuse_5eqm_mixture.compute_mixture_specific_gas_constant(Y_i)
         elif self.diffuse_interface_model == "4EQM":
             raise NotImplementedError
         else:
@@ -562,7 +579,7 @@ class MaterialManager:
     def get_background_pressure(self, alpha_i: Array = None) -> Array:
         if self.levelset_model == "FLUID-FLUID":
             pb = self.levelset_mixture.get_background_pressure()
-        elif self.diffuse_interface_model == "5EQM":
+        elif self.diffuse_interface_model in ("5EQM", "Thornber"):
             _, pb = self.diffuse_5eqm_mixture.compute_mixture_EOS_params(alpha_i)
         elif self.diffuse_interface_model == "4EQM":
             # TODO 4EQM
@@ -574,7 +591,7 @@ class MaterialManager:
     def get_phase_background_pressure(self) -> Array:
         if self.levelset_model == "FLUID-FLUID":
             raise NotImplementedError
-        elif self.diffuse_interface_model == "5EQM":
+        elif self.diffuse_interface_model in ("5EQM", "Thornber"):
             pb_phase = self.diffuse_5eqm_mixture.get_phase_background_pressure()
         elif self.diffuse_interface_model == "4EQM":
             pb_phase = self.diffuse_4eqm_mixture.get_phase_background_pressure()
@@ -590,7 +607,7 @@ class MaterialManager:
             T: Array = None
         ) -> Array:
         
-        if self.diffuse_interface_model == "5EQM":
+        if self.diffuse_interface_model in ("5EQM", "Thornber"):
             rho_i = self.diffuse_5eqm_mixture.get_phasic_density(alpha_rho_i, alpha_i)
         elif self.diffuse_interface_model == "4EQM":
             rho_i = self.diffuse_4eqm_mixture.get_phasic_density_from_pressure_temperature(
@@ -605,7 +622,7 @@ class MaterialManager:
             T: Array = None,
         ) -> Array:
 
-        if self.diffuse_interface_model == "5EQM":
+        if self.diffuse_interface_model in ("5EQM", "Thornber"):
             energy = self.diffuse_5eqm_mixture.get_phasic_energy(p)
         elif self.diffuse_interface_model == "4EQM":
             energy = self.diffuse_4eqm_mixture.get_phasic_energy(p, T)
@@ -631,7 +648,7 @@ class MaterialManager:
         :rtype: Array
         """
         
-        if self.diffuse_interface_model == "5EQM":
+        if self.diffuse_interface_model in ("5EQM", "Thornber"):
             rhoh = self.diffuse_5eqm_mixture.get_phasic_volume_specific_enthalpy(p)
         elif self.diffuse_interface_model == "4EQM":
             rhoh = self.diffuse_4eqm_mixture.get_phasic_volume_specific_enthalpy(p, rho_k)
@@ -654,7 +671,7 @@ class MaterialManager:
         elif self.equation_type == "DIFFUSE-INTERFACE-4EQM":
             mass_fractions = self.diffuse_4eqm_mixture.get_mass_fractions(partial_densities)
         
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             mass_fractions = self.diffuse_5eqm_mixture.get_mass_fractions(partial_densities)
 
         else:
@@ -673,7 +690,7 @@ class MaterialManager:
         elif self.equation_type == "DIFFUSE-INTERFACE-4EQM":
             raise NotImplementedError # TODO deniz
         
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             raise NotImplementedError # TODO deniz
 
         else:
@@ -711,7 +728,7 @@ class MaterialManager:
         elif self.equation_type == "DIFFUSE-INTERFACE-4EQM":
             raise NotImplementedError
         
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             raise NotImplementedError
 
         else:

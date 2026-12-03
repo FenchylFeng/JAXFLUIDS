@@ -12,6 +12,7 @@ from jaxfluids.stencils.reconstruction.shock_capturing.weno.weno3_z import WENO3
 from jaxfluids.stencils.reconstruction.shock_capturing.weno.weno3_z_adap import WENO3ZADAP
 from jaxfluids.stencils.reconstruction.shock_capturing.weno.weno3_fp import WENO3FP
 from jaxfluids.stencils.reconstruction.shock_capturing.weno.weno5_js import WENO5JS
+from jaxfluids.stencils.reconstruction.shock_capturing.weno.js_smooth import WENO3JSSmooth, WENO5JSSmooth
 from jaxfluids.stencils.reconstruction.shock_capturing.weno.weno5_js_adap import WENO5ADAP
 from jaxfluids.stencils.reconstruction.shock_capturing.weno.weno5_z import WENO5Z
 from jaxfluids.stencils.reconstruction.shock_capturing.weno.weno5_z_adap import WENO5ZADAP
@@ -24,6 +25,8 @@ from jaxfluids.stencils.reconstruction.shock_capturing.weno.weno9_js import WENO
 from jaxfluids.stencils.reconstruction.shock_capturing.weno.weno_aldm import WENOALDM
 
 WENO_CONST_DICT: Dict[str, SpatialReconstruction] = {
+    "WENO3-JS-SMOOTH":  WENO3JSSmooth,
+    "WENO5-JS-SMOOTH":  WENO5JSSmooth,
     "WENO1":            WENO1,
     "WENO3-JS":         WENO3JS,
     "WENO3-N":          WENO3N,

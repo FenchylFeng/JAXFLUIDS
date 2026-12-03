@@ -41,16 +41,19 @@ class EquationManager:
         self.diffuse_interface_model = equation_information.diffuse_interface_model
         self.no_fluids = equation_information.no_fluids
 
-    def get_conservatives_from_primitives(self, primitives: Array) -> Array:
+    def get_conservatives_from_primitives(
+            self, primitives: Array, frozen_eos: Array = None,
+        ) -> Array:
         """Converts primitive variables to conservative ones.
         Wrapper for 5 equation DIM and single-phase/level-set model.
 
         :param primitives: _description_
         :type primitives: Array
+        :param frozen_eos: Frozen beta in rho*e = beta*p for ideal-gas 4EQM.
         :return: _description_
         :rtype: Array
         """
-        if self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        if self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             velocity_vec = primitives[self.vel_slices]
             rho  = self.material_manager.get_density(primitives)
             momentum_vec = rho * velocity_vec       # = rho * u_i
@@ -79,11 +82,13 @@ class EquationManager:
             rho = self.material_manager.get_density(primitives)
             momentum_vec = rho * velocity_vec   # = rho * u_i
 
-            e = self.material_manager.get_specific_energy(
-                p=primitives[self.ids_energy],
-                alpha_rho_i=primitives[self.s_mass])
-            # E = rho * (1/2 u^2 + e)
-            E = rho * (0.5 * sum3_consistent(*jnp.square(velocity_vec)) + e)
+            kinetic_energy = 0.5 * sum3_consistent(*jnp.square(velocity_vec))
+            if frozen_eos is None:
+                e = self.material_manager.get_specific_energy(
+                    p=primitives[self.ids_energy], alpha_rho_i=primitives[self.s_mass])
+                E = rho * (kinetic_energy + e)
+            else:
+                E = rho * kinetic_energy + frozen_eos * primitives[self.ids_energy]
             
             conservatives = jnp.stack([
                 *primitives[self.s_mass],
@@ -108,17 +113,19 @@ class EquationManager:
     def get_primitives_from_conservatives(
             self,
             conservatives: Array,
-            fluid_mask: Array = None
+            fluid_mask: Array = None,
+            frozen_eos: Array = None,
             ) -> Array:
         """Converts conservative variables to primitive variables.
 
         :param conservatives: Buffer of conservative variables
         :type conservatives: Array
+        :param frozen_eos: Frozen beta in rho*e = beta*p for ideal-gas 4EQM.
         :return: Buffer of primitive variables
         :rtype: Array
         """           
 
-        if self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        if self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             rho = self.material_manager.get_density(conservatives)
             one_rho = 1.0 / rho
             velocity_vec = conservatives[self.vel_slices] * one_rho # u_i = (rho * u)_i / rho
@@ -145,9 +152,12 @@ class EquationManager:
             one_rho = 1.0 / rho
             velocity_vec = conservatives[self.vel_slices] * one_rho # u_i = (rho * u)_i / rho
 
-            e = conservatives[self.ids_energy] * one_rho - 0.5 * sum3_consistent(*jnp.square(velocity_vec))
-            pressure = self.material_manager.get_pressure(
-                e=e, alpha_rho_i=conservatives[self.s_mass])
+            kinetic_energy = 0.5 * sum3_consistent(*jnp.square(velocity_vec))
+            if frozen_eos is None:
+                e = conservatives[self.ids_energy] * one_rho - kinetic_energy
+                pressure = self.material_manager.get_pressure(e=e, alpha_rho_i=conservatives[self.s_mass])
+            else:
+                pressure = (conservatives[self.ids_energy] - rho * kinetic_energy) / frozen_eos
             # p = (gamma-1) * ( E - 1/2 * (rho*u) * u)
 
             # TODO
@@ -196,7 +206,7 @@ class EquationManager:
 
         vel_id_axis = self.vel_ids[axis]
 
-        if self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        if self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             rho_alpha_ui = primitives[vel_id_axis] * conservatives[self.s_mass] # (u_i * alpha_1 rho_1 )
             rho_ui_u1 = conservatives[vel_id_axis] * primitives[self.vel_ids[0]]     # (rho u_i) * u_1
             rho_ui_u2 = conservatives[vel_id_axis] * primitives[self.vel_ids[1]]     # (rho u_i) * u_2

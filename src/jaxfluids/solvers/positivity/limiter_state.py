@@ -45,7 +45,7 @@ class PositivityLimiterState:
         """
 
         counter = None
-        if self.equation_information.equation_type == "DIFFUSE-INTERFACE-5EQM" \
+        if self.equation_information.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER") \
             and self.equation_information.no_fluids == 2:
 
             # Ill-conditioned if Gamma_0 = Gamma_1 and Pb_0 = Pb_1

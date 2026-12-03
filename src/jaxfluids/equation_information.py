@@ -39,6 +39,7 @@ class EquationInformation:
     2) TWO-PHASE-LS
     3) DIFFUSE-INTERFACE-4EQM
     4) DIFFUSE-INTERFACE-5EQM
+    5) DIFFUSE-INTERFACE-THORNBER (cell-volume averaged number fraction)
 
     TODO: should ids_mass and ids_energy be tuples for all equation_types???
     """
@@ -86,7 +87,9 @@ class EquationInformation:
 
         is_viscous = active_physics.is_viscous_flux
         is_heat_flux = active_physics.is_heat_flux
-        self.is_compute_temperature = any((is_viscous, is_heat_flux))
+        # The four-equation model also needs temperature to recover volume fractions.
+        self.is_compute_temperature = any((
+            is_viscous, is_heat_flux, diffuse_interface_model == "4EQM"))
 
         # SINGLE PHASE OR LEVELSET TWO-PHASE
         self.equation_type = "SINGLE-PHASE"
@@ -143,8 +146,11 @@ class EquationInformation:
             self.initialize_diffuse_interface_4eqm()
 
         # DIFFUSE INTERFACE MODEL - 5 EQUATION MODEL
-        if self.diffuse_interface_model == "5EQM":
+        if self.diffuse_interface_model in ("5EQM", "Thornber"):
             self.initialize_diffuse_interface_5eqm()
+            if self.diffuse_interface_model == "Thornber":
+                # Shared buffer/EOS layout, distinct physical model identity.
+                self.equation_type = "DIFFUSE-INTERFACE-THORNBER"
             
         # DIFFUSE INTERFACE MODEL - 6 EQUATION MODEL
         if self.diffuse_interface_model == "6EQM":
@@ -295,7 +301,7 @@ class EquationInformation:
                 }
             }
 
-        elif self.diffuse_interface_model == "5EQM":
+        elif self.diffuse_interface_model in ("5EQM", "Thornber"):
             material_field_indices = {
                 "primitives": {
                     **self.alpharho_i_dict,

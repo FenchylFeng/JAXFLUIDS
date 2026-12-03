@@ -197,7 +197,7 @@ class DiffuseInterfaceTHINC(SpatialReconstruction):
         if curvature is not None:
             curvature = curvature[slice_]
 
-        if self.diffuse_interface_model == "5EQM":
+        if self.diffuse_interface_model in ("5EQM", "Thornber"):
             volume_fraction = conservatives[self.ids_volume_fraction]
             volume_fraction_L = conservatives_L[self.ids_volume_fraction]
             volume_fraction_R = conservatives_R[self.ids_volume_fraction]
@@ -405,7 +405,7 @@ class DiffuseInterfaceTHINC(SpatialReconstruction):
         conservatives = conservatives[s1]
         primitives = primitives[s1]
 
-        if self.diffuse_interface_model == "5EQM":
+        if self.diffuse_interface_model in ("5EQM", "Thornber"):
             volume_fraction = conservatives[self.ids_volume_fraction]
         elif self.diffuse_interface_model == "4EQM":
             volume_fraction = volume_fraction[s1]
@@ -426,7 +426,7 @@ class DiffuseInterfaceTHINC(SpatialReconstruction):
             velocity = primitives[self.vel_slices]
 
             rho = self.material_manager.get_density(conservatives)
-            if self.diffuse_interface_model == "5EQM":
+            if self.diffuse_interface_model in ("5EQM", "Thornber"):
                 phasic_internal_energy = self.material_manager.get_phasic_specific_energy(pressure)
             elif self.diffuse_interface_model == "4EQM":
                 temperature = self.material_manager.get_temperature(primitives)
@@ -451,7 +451,7 @@ class DiffuseInterfaceTHINC(SpatialReconstruction):
                 conservatives_K = conservatives_K.at[self.s_mass].set(rho_alpha_K)
                 conservatives_K = conservatives_K.at[self.vel_slices].set(rhou_K)
                 conservatives_K = conservatives_K.at[self.ids_energy].set(E_K)
-                if self.diffuse_interface_model == "5EQM":
+                if self.diffuse_interface_model in ("5EQM", "Thornber"):
                     conservatives_K = conservatives_K.at[self.ids_volume_fraction].set(volume_fraction_K)
                 return conservatives_K
 
@@ -482,7 +482,7 @@ class DiffuseInterfaceTHINC(SpatialReconstruction):
                 rho_alpha_K_thinc = jnp.stack([rho_alpha_1_K, rho_alpha_2_K], axis=0)
                 rho_alpha_K = jnp.where(interface_mask[slice_K], rho_alpha_K_thinc, primitives_K[self.s_mass])
                 primitives_K = primitives_K.at[self.s_mass].set(rho_alpha_K)
-                if self.diffuse_interface_model == "5EQM":
+                if self.diffuse_interface_model in ("5EQM", "Thornber"):
                     primitives_K = primitives_K.at[self.ids_volume_fraction].set(volume_fraction_K)
                 return primitives_K
 
@@ -520,7 +520,7 @@ class DiffuseInterfaceTHINC(SpatialReconstruction):
                     # primitives_K = primitives_K.at[self.ids_energy].set(pressure[slice_K])
 
                 primitives_K = primitives_K.at[self.s_mass].set(rho_alpha_K)
-                if self.diffuse_interface_model == "5EQM":
+                if self.diffuse_interface_model in ("5EQM", "Thornber"):
                     primitives_K = primitives_K.at[self.ids_volume_fraction].set(volume_fraction_K)
                 return primitives_K
 

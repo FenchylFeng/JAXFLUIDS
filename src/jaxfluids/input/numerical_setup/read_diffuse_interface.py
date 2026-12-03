@@ -1,4 +1,5 @@
 from typing import Dict, Any
+import math
 
 from jaxfluids.stencils import (DICT_DERIVATIVE_FACE, DICT_FIRST_DERIVATIVE_CENTER,
     CENTRAL_RECONSTRUCTION_DICT)
@@ -85,9 +86,39 @@ def read_diffuse_interface_setup(
     diffuse_interface_setup = DiffuseInterfaceSetup(
         model, halos_geometry, is_consistent_reconstruction,
         geometry_setup, interface_compression_setup,
-        thinc_setup, diffusion_sharpening_setup)
+        thinc_setup, diffusion_sharpening_setup,
+        read_molecular_diffusion(diffuse_interface_dict, unit_handler))
 
     return diffuse_interface_setup
+
+
+def read_molecular_diffusion(diffuse_dict: Dict, unit_handler: UnitHandler) -> MolecularDiffusionSetup:
+    """Read dimensional SI coefficients; D=D0*(T/T0)^a*(p/p0)^b."""
+    path = "diffuse_interface/molecular_diffusion"
+    data = get_setup_value(diffuse_dict, "molecular_diffusion", path, dict,
+                           is_optional=True, default_value={})
+    enabled = get_setup_value(data, "is_active", path+"/is_active", bool,
+                              is_optional=True, default_value=False)
+    if enabled and "diffusivity" not in data:
+        raise ValueError(f"{path}/diffusivity must be specified when active (SI m^2/s)")
+    defaults = dict(diffusivity=0.0, temperature_reference=296.0,
+                    pressure_reference=101000.0, temperature_exponent=0.0,
+                    pressure_exponent=0.0)
+    values = {}
+    for key, default in defaults.items():
+        value = data.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"{path}/{key} must be a finite number")
+        values[key] = float(value)
+    if values["diffusivity"] < 0 or min(values["temperature_reference"], values["pressure_reference"]) <= 0:
+        raise ValueError(f"{path} requires diffusivity >= 0 and positive T/p references")
+    unknown = set(data) - set(defaults) - {"is_active"}
+    if unknown:
+        raise ValueError(f"Unknown {path} keys: {sorted(unknown)}")
+    for name, unit in (("diffusivity", "mass_diffusivity"),
+                       ("temperature_reference", "temperature"), ("pressure_reference", "pressure")):
+        values[name] = unit_handler.non_dimensionalize(values[name], unit)
+    return MolecularDiffusionSetup(is_active=enabled, **values)
 
 def read_geometry(
         diffuse_interface_dict: Dict,

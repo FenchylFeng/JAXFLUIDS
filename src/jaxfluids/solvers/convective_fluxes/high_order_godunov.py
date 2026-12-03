@@ -15,6 +15,7 @@ from jaxfluids.stencils.reconstruction.shock_capturing.weno import WENO1
 from jaxfluids.stencils.spatial_reconstruction import SpatialReconstruction
 from jaxfluids.stencils.split_reconstruction import SplitReconstruction
 from jaxfluids.config import precision
+from jaxfluids.solvers.convective_fluxes.artificial_viscosity import ArtificialViscosity
 
 if TYPE_CHECKING:
     from jaxfluids.data_types.ml_buffers import MachineLearningSetup
@@ -60,7 +61,16 @@ class HighOrderGodunov(ConvectiveFluxSolver):
             convective_fluxes_setup, material_manager, domain_information, equation_manager)
 
         godunov_setup: HighOrderGodunovSetup = convective_fluxes_setup.godunov
+        if godunov_setup.is_double_flux:
+            self.double_flux_stencil = WENO1(
+                nh=domain_information.nh_conservatives,
+                inactive_axes=domain_information.inactive_axes)
 
+        self.artificial_viscosity = (
+            ArtificialViscosity(
+                domain_information, self.equation_information, godunov_setup.cvisc,
+                godunov_setup.cvisc_smoothing_velocity)
+            if godunov_setup.cvisc > 0.0 else None)
         self.reconstruction_variable = godunov_setup.reconstruction_variable
         thinc_setup = diffuse_interface_setup.thinc
         self.is_thinc_reconstruction = thinc_setup.is_thinc_reconstruction
@@ -76,7 +86,9 @@ class HighOrderGodunov(ConvectiveFluxSolver):
             material_manager=material_manager,
             equation_manager=equation_manager,
             signal_speed=godunov_setup.signal_speed,
-            catum_setup=godunov_setup.catum_setup)
+            catum_setup=godunov_setup.catum_setup,
+            smooth_eta=godunov_setup.smooth_eta,
+            is_parallel=domain_information.is_parallel)
 
         reconstruction_stencil = godunov_setup.reconstruction_stencil
         split_reconstruction = godunov_setup.split_reconstruction
@@ -96,7 +108,7 @@ class HighOrderGodunov(ConvectiveFluxSolver):
                 is_mesh_stretching=domain_information.is_mesh_stretching,
                 cell_sizes=domain_information.get_global_cell_sizes_halos(),)
 
-        if self.equation_manager.equation_information.equation_type == "DIFFUSE-INTERFACE-5EQM" \
+        if self.equation_manager.equation_information.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER") \
             and self.equation_manager.equation_information.active_physics.is_surface_tension:
             self.reconstruction_stencil_geometry = WENO1(
                 nh=domain_information.nh_geometry,
@@ -123,6 +135,7 @@ class HighOrderGodunov(ConvectiveFluxSolver):
             volume_fraction: Array = None,
             apertures: Tuple[Array] = None,
             ml_setup: MachineLearningSetup = None,
+            frozen_eos: Array = None,
         ) -> Tuple[Array, Array, Array, int, int]:
         """Computes the numerical flux in a specified spatial direction.
 
@@ -134,6 +147,9 @@ class HighOrderGodunov(ConvectiveFluxSolver):
         :type axis: int
         :return: Numerical flux in axis direction.
         :rtype: Array
+
+        :param frozen_eos: Cell-centered beta for double-flux. The usual energy
+            flux row serves the left cell and the appended row serves the right cell.
         """
 
         cell_sizes = self.domain_information.get_device_cell_sizes()
@@ -146,7 +162,7 @@ class HighOrderGodunov(ConvectiveFluxSolver):
         
         # DIFFUSE INTERFACE SPECIFIC - THINC RECONSTRUCTION
         count_interpolation_limiter_thinc = None
-        if equation_type in ("DIFFUSE-INTERFACE-4EQM", "DIFFUSE-INTERFACE-5EQM") \
+        if equation_type in ("DIFFUSE-INTERFACE-4EQM", "DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER") \
             and self.is_thinc_reconstruction:
 
             conservative_xi_L, conservative_xi_R, \
@@ -177,7 +193,7 @@ class HighOrderGodunov(ConvectiveFluxSolver):
             
         # # DIFFUSE INTERFACE SPECIFIC - THINC RECONSTRUCTION
         # count_interpolation_limiter_thinc = None
-        # if equation_type in ("DIFFUSE-INTERFACE-4EQM", "DIFFUSE-INTERFACE-5EQM") \
+        # if equation_type in ("DIFFUSE-INTERFACE-4EQM", "DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER") \
         #     and self.is_thinc_reconstruction:
 
         #     conservative_xi_L, conservative_xi_R, \
@@ -209,7 +225,7 @@ class HighOrderGodunov(ConvectiveFluxSolver):
         #         count_interpolation_limiter_thinc = count_thinc_L + count_thinc_R
 
         # DIFFUSE INTERFACE SPECIFIC - CURVATURE RECONSTRUCTION
-        if equation_type == "DIFFUSE-INTERFACE-5EQM" \
+        if equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER") \
             and self.equation_information.active_physics.is_surface_tension:
             curvature_L = self.reconstruction_stencil_geometry.reconstruct_xi(curvature, axis, 0)
             curvature_R = self.reconstruction_stencil_geometry.reconstruct_xi(curvature, axis, 1)
@@ -218,6 +234,11 @@ class HighOrderGodunov(ConvectiveFluxSolver):
 
 
         # SOLVE RIEMANN PROBLEM
+        riemann_kwargs = {}
+        if frozen_eos is not None:
+            riemann_kwargs["frozen_eos"] = jnp.stack([
+                self.double_flux_stencil.reconstruct_xi(frozen_eos, axis, side)
+                for side in (0, 1)])
         fluxes_xi, u_hat, phi_hat = self.riemann_solver.solve_riemann_problem_xi(
             primitives_xi_L, primitives_xi_R,
             conservative_xi_L, conservative_xi_R,
@@ -225,7 +246,14 @@ class HighOrderGodunov(ConvectiveFluxSolver):
             curvature_L=curvature_L,
             curvature_R=curvature_R,
             ml_setup=ml_setup,
+            **riemann_kwargs,
         )
+
+        # Cell-centered FLASH correction, at every RK stage and before the
+        # SpaceSolver positivity flux limiter. Auxiliary interface fluxes stay intact.
+        if self.artificial_viscosity is not None:
+            fluxes_xi = self.artificial_viscosity.correct_flux(
+                fluxes_xi, primitives, conservatives, axis, frozen_eos=frozen_eos)
 
         return fluxes_xi, u_hat, phi_hat, count_interpolation_limiter, \
             count_interpolation_limiter_thinc
@@ -315,7 +343,7 @@ class HighOrderGodunov(ConvectiveFluxSolver):
             primitives_xi_L, primitives_xi_R = self.eigendecomposition.get_primitives_from_characteristics(
                 (char_xi_L, char_xi_R,), primitives, curvature, axis)
 
-            if self.equation_information.equation_type == "DIFFUSE-INTERFACE-5EQM" \
+            if self.equation_information.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER") \
                 and self.is_consistent_reconstruction:
 
                 s_velocity = self.equation_information.s_velocity

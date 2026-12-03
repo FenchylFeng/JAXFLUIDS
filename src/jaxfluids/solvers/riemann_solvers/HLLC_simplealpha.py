@@ -3,14 +3,14 @@ from typing import Callable, Tuple, Union
 import jax
 import jax.numpy as jnp
 
-from jaxfluids.solvers.riemann_solvers.riemann_solver import RiemannSolver
+from jaxfluids.solvers.riemann_solvers.HLLC import HLLC
 from jaxfluids.solvers.riemann_solvers.signal_speeds import compute_sstar
 from jaxfluids.materials.material_manager import MaterialManager
 from jaxfluids.equation_manager import EquationManager
 
 Array = jax.Array
 
-class HLLC_SIMPLEALPHA(RiemannSolver):
+class HLLC_SIMPLEALPHA(HLLC):
     """HLLC Riemann Solver
     Toro et al. 1994
     """
@@ -46,7 +46,43 @@ class HLLC_SIMPLEALPHA(RiemannSolver):
             axis: int,
             **kwargs
         )  -> Tuple[Array, Union[Array, None], Union[Array, None]]:
-        raise NotImplementedError
+        """Use four-equation HLLC fluxes and the contact transport velocity.
+
+        There is no independent volume-fraction flux in 4EQM. The conserved
+        fluxes coincide with HLLC; SIMPLEALPHA returns u_hat = S_star.
+        """
+        if self.is_surface_tension:
+            raise NotImplementedError("4EQM HLLC_SIMPLEALPHA does not support surface tension.")
+
+        rho_L = self.material_manager.get_density(primitives_L)
+        rho_R = self.material_manager.get_density(primitives_R)
+        u_L = primitives_L[self.ids_velocity[axis]]
+        u_R = primitives_R[self.ids_velocity[axis]]
+        p_L = primitives_L[self.ids_energy]
+        p_R = primitives_R[self.ids_energy]
+
+        speed_of_sound_L = self.material_manager.get_speed_of_sound(
+            pressure=p_L, partial_densities=primitives_L[self.s_mass])
+        speed_of_sound_R = self.material_manager.get_speed_of_sound(
+            pressure=p_R, partial_densities=primitives_R[self.s_mass])
+        wave_speed_L, wave_speed_R = self.signal_speed(
+            u_L, u_R, speed_of_sound_L, speed_of_sound_R,
+            rho_L=rho_L, rho_R=rho_R, p_L=p_L, p_R=p_R,
+            gamma=None)
+        wave_speed_contact = self.s_star(
+            u_L, u_R, p_L, p_R, rho_L, rho_R,
+            wave_speed_L, wave_speed_R)
+
+        flux_star_L, _ = self._compute_flux_star_K_4eqm(
+            primitives_L, conservatives_L, rho_L, p_L,
+            wave_speed_L, wave_speed_contact, axis, "L")
+        flux_star_R, _ = self._compute_flux_star_K_4eqm(
+            primitives_R, conservatives_R, rho_R, p_R,
+            wave_speed_R, wave_speed_contact, axis, "R")
+        fluxes_xi = 0.5 * (1.0 + jnp.sign(wave_speed_contact)) * flux_star_L \
+                  + 0.5 * (1.0 - jnp.sign(wave_speed_contact)) * flux_star_R
+
+        return fluxes_xi, wave_speed_contact, None
 
     def _solve_riemann_problem_xi_diffuse_five_equation(
             self,

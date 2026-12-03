@@ -14,6 +14,9 @@ from jaxfluids.input.numerical_setup.read_cavitation import read_cavitation_setu
 from jaxfluids.input.numerical_setup.read_active_forcings import read_active_forcings_setup
 from jaxfluids.input.numerical_setup.read_output import read_output_setup
 from jaxfluids.input.numerical_setup.read_precision import read_precision_setup
+from jaxfluids.solvers.riemann_solvers import DICT_RIEMANN_SOLVER, DICT_SIGNAL_SPEEDS
+from jaxfluids.stencils import DICT_SPATIAL_RECONSTRUCTION
+from jaxfluids.time_integration import DICT_TIME_INTEGRATION
 
 class NumericalSetupReader(SetupReader):
 
@@ -75,6 +78,35 @@ class NumericalSetupReader(SetupReader):
 
         levelset_model = numerical_setup.levelset.model
         diffuse_interface_model = numerical_setup.diffuse_interface.model
+        godunov = numerical_setup.conservatives.convective_fluxes.godunov
+        molecular = numerical_setup.diffuse_interface.molecular_diffusion
+        if molecular.is_active and diffuse_interface_model not in ("4EQM", "Thornber"):
+            raise ValueError("molecular_diffusion requires diffuse_interface.model=4EQM or Thornber")
+        if molecular.is_active and diffuse_interface_model == "4EQM":
+            if numerical_setup.conservatives.time_integration.fixed_timestep:
+                raise ValueError("4EQM molecular_diffusion requires adaptive CFL timesteps")
+            if numerical_setup.active_physics.is_geometric_source:
+                raise ValueError("4EQM molecular_diffusion requires Cartesian geometry")
+        if diffuse_interface_model == "Thornber":
+            diffuse = numerical_setup.diffuse_interface
+            if (not godunov
+                    or numerical_setup.conservatives.convective_fluxes.convective_solver.__name__ != "HighOrderGodunov"
+                    or godunov.riemann_solver is not DICT_RIEMANN_SOLVER["HLLC"]
+                    or godunov.reconstruction_variable != "PRIMITIVE" or godunov.split_reconstruction):
+                raise ValueError("Thornber molecular_diffusion requires GODUNOV/HLLC, PRIMITIVE and an unsplit reconstruction stencil")
+            if any((diffuse.thinc.is_thinc_reconstruction,
+                    diffuse.interface_compression.is_interface_compression,
+                    diffuse.diffusion_sharpening.is_diffusion_sharpening,
+                    numerical_setup.active_physics.is_surface_tension,
+                    numerical_setup.conservatives.positivity.is_volume_fraction_limiter,
+                    godunov.cvisc > 0, godunov.is_double_flux)):
+                raise ValueError("Thornber molecular_diffusion cannot combine with interface sharpening, surface tension, volume-fraction clipping, artificial viscosity or double flux")
+            if numerical_setup.conservatives.time_integration.fixed_timestep:
+                raise ValueError("Thornber molecular_diffusion requires adaptive CFL timesteps")
+            if numerical_setup.active_physics.is_geometric_source:
+                raise ValueError("Thornber molecular_diffusion currently supports Cartesian geometry only")
+        if godunov and godunov.is_double_flux:
+            self.check_double_flux(numerical_setup)
 
         if levelset_model:
             model_tuple = ("diffuse_interface", "cavitation")
@@ -121,4 +153,52 @@ class NumericalSetupReader(SetupReader):
                     "ACDI flux limiter is active, but ACDI flux is turned off."
                 )
                 assert numerical_setup.diffuse_interface.diffusion_sharpening.is_diffusion_sharpening, assert_string
+
+    @staticmethod
+    def check_double_flux(numerical_setup: NumericalSetup) -> None:
+        conservatives = numerical_setup.conservatives
+        diffuse = numerical_setup.diffuse_interface
+        godunov = conservatives.convective_fluxes.godunov
+        supported_speeds = tuple(DICT_SIGNAL_SPEEDS[name] for name in ("ARITHMETIC", "RUSANOV", "DAVIS", "EINFELDT"))
+        supported_solvers = tuple(DICT_RIEMANN_SOLVER[name] for name in
+                                  ("HLLC", "HLL", "RUSANOV", "AUSMP", "LAX-FRIEDRICHS"))
+        is_lax_friedrichs = godunov.riemann_solver is DICT_RIEMANN_SOLVER["LAX-FRIEDRICHS"]
+        required = {
+            "diffuse_interface.model=4EQM": diffuse.model == "4EQM",
+            "reconstruction_stencil=WENO5-JS": (
+                godunov.reconstruction_stencil is DICT_SPATIAL_RECONSTRUCTION["WENO5-JS"]),
+            "reconstruction_variable=PRIMITIVE or CHAR-PRIMITIVE with LAX-FRIEDRICHS": (
+                godunov.reconstruction_variable == "PRIMITIVE"
+                or (is_lax_friedrichs and godunov.reconstruction_variable == "CHAR-PRIMITIVE")),
+            "riemann_solver in HLLC, HLL, RUSANOV, AUSMP, LAX-FRIEDRICHS": (
+                godunov.riemann_solver in supported_solvers),
+            "signal_speed in ARITHMETIC, RUSANOV, DAVIS, EINFELDT": godunov.signal_speed in supported_speeds,
+            "time_integration.integrator=RK3": (
+                conservatives.time_integration.integrator is DICT_TIME_INTEGRATION["RK3"]),
+            "positivity.flux_limiter=NASA or omitted": (
+                conservatives.positivity.flux_limiter in (None, False, "NASA")),
+            "active_physics.is_convective_flux=true": numerical_setup.active_physics.is_convective_flux,
+        }
+        for setting, matches in required.items():
+            if not matches:
+                raise ValueError(f"godunov.is_double_flux requires {setting}")
+
+        physics = numerical_setup.active_physics
+        incompatible = {
+            "diffuse_interface.molecular_diffusion": diffuse.molecular_diffusion.is_active,
+            "positivity.is_volume_fraction_limiter": conservatives.positivity.is_volume_fraction_limiter,
+            "diffuse_interface.thinc": diffuse.thinc.is_thinc_reconstruction,
+            "diffuse_interface.diffusion_sharpening": diffuse.diffusion_sharpening.is_diffusion_sharpening,
+            "diffuse_interface.interface_compression": diffuse.interface_compression.is_interface_compression,
+            "active_physics.is_viscous_flux": physics.is_viscous_flux,
+            "active_physics.is_heat_flux": physics.is_heat_flux,
+            "active_physics.is_surface_tension": physics.is_surface_tension,
+            "active_physics.is_volume_force": physics.is_volume_force,
+            "active_physics.is_geometric_source": physics.is_geometric_source,
+        }
+        incompatible.update({f"active_forcings.{name}": enabled
+                             for name, enabled in numerical_setup.active_forcings._asdict().items()})
+        for setting, enabled in incompatible.items():
+            if enabled:
+                raise ValueError(f"godunov.is_double_flux is incompatible with {setting}")
             

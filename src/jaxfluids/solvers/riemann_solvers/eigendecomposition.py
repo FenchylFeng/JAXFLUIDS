@@ -147,7 +147,7 @@ class Eigendecomposition:
         if self.frozen_state == "ARITHMETIC":
             primes_ave = 0.5 * ( primitives_L + primitives_R )
             
-            if self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+            if self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
                 grueneisen_L = self.material_manager.get_grueneisen(
                     alpha_rho_i=primitives_L[self.s_mass], 
                     alpha_i=primitives_L[self.s_volume_fraction]) 
@@ -346,7 +346,7 @@ class Eigendecomposition:
             left_eigs[1][4]  = -1.0 / cc_ave
             left_eigs[-1][4] = 0.5 / (cc_ave * primes_ave[0])
 
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             rho_ave = self.material_manager.get_density(primes_ave)
 
             # RIGHT EIGENVECTORS
@@ -432,7 +432,7 @@ class Eigendecomposition:
                 
                 xout_list.append(jnp.array(xout))
 
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             rho_ave = self.material_manager.get_density(primes_ave)
             one_cc_rho_ave = 1.0 / (cc_ave * rho_ave)
 
@@ -522,7 +522,7 @@ class Eigendecomposition:
                 
                 xout_list.append(jnp.array(xout))
 
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             rho_ave = self.material_manager.get_density(primes_ave)
 
             for xin in xin_list:
@@ -657,7 +657,7 @@ class Eigendecomposition:
             left_eigs[4][self.vel_minors[axis][1]] = 0.5 * one_cc_ave * (-primes_ave[self.vel_minors[axis][1]] * grueneisen_ave)
             left_eigs[4][4]                        = 0.5 * one_cc_ave * grueneisen_ave 
 
-        elif self.equation_information.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_information.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             raise NotImplementedError
 
         else:

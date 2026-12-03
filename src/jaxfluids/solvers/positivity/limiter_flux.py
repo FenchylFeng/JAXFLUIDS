@@ -52,6 +52,16 @@ class PositivityLimiterFlux:
         positivity_setup = numerical_setup.conservatives.positivity
         self.positivity_flux_limiter = positivity_setup.flux_limiter
         self.partition_type = positivity_setup.flux_partition
+        self.smooth_eta = getattr(numerical_setup.conservatives.convective_fluxes.godunov, "smooth_eta", 0.01)
+        if self.positivity_flux_limiter == "NASA-SMOOTH":
+            if self.equation_information.equation_type != "DIFFUSE-INTERFACE-4EQM":
+                raise NotImplementedError("NASA-SMOOTH currently requires ideal-gas 4EQM")
+            materials = self.material_manager.diffuse_4eqm_mixture.materials.values()
+            if any(float(m.pb) != 0.0 or float(getattr(m, "q", 0.0)) != 0.0
+                   or float(getattr(m, "b", 0.0)) != 0.0 for m in materials):
+                raise NotImplementedError("NASA-SMOOTH requires zero background pressure/energy shift/covolume")
+            self.internal_energy_floor = 2*self.eps.pressure * max(
+                float(m.cp/m.gamma/m.R) for m in materials)
         
         # SETTING UP HIGH-ORDER GODUNOV FLUX SOLVER WITH WENO1
         _godunov_setup = HighOrderGodunovSetup(
@@ -61,7 +71,9 @@ class PositivityLimiterFlux:
             split_reconstruction=None,
             reconstruction_variable="PRIMITIVE",
             frozen_state=None,
-            catum_setup=None
+            catum_setup=None,
+            is_double_flux=getattr(numerical_setup.conservatives.convective_fluxes.godunov,
+                                   "is_double_flux", False),
         )
         _convective_fluxes_setup = ConvectiveFluxesSetup(
             convective_solver=HighOrderGodunov,
@@ -159,6 +171,9 @@ class PositivityLimiterFlux:
             physical_timestep_size: float, 
             axis: int, 
             ml_setup: MachineLearningSetup = None,
+            return_diagnostics: bool = False,
+            return_masks: bool = False,
+            frozen_eos: Array = None,
         ) -> Tuple[Array, Array]:
         """Computes a positivity-preserving flux if the current convective flux 
         violates positivity. Two positivity-preserving methdods are implemented:
@@ -193,8 +208,15 @@ class PositivityLimiterFlux:
         """
         slice_minus = self.cons_positivity_slices[axis][0]  # i+1 -
         slice_plus = self.cons_positivity_slices[axis][1]   #  i  +
+        is_double_flux = frozen_eos is not None
+        face_eos = (None, None)
+        if is_double_flux:
+            face_eos = (frozen_eos[slice_minus], frozen_eos[slice_plus])
+            conservatives = self.equation_manager.get_conservatives_from_primitives(primitives, frozen_eos)
 
         positivity_count = 0
+        diagnostics = jnp.zeros(8, dtype=flux_xi_convective.dtype)
+        masks = None
 
         one_cell_sizes_halos = self.domain_information.get_device_one_cell_sizes_halos()
         one_cell_sizes_halos_xi = one_cell_sizes_halos[axis]
@@ -251,12 +273,12 @@ class PositivityLimiterFlux:
 
         # SIMPLE - SIMPLIFIED POSITIVITY FIX BASED ON HU ET AL. - BINARY SWITCH BETWEEN HIGH-ORDER AND POSITIVE FLUX
         # NASA   - POSITIVITY FIX ACCORDING TO WONG ET AL. 2021 - BINARY SWITCH BETWEEN HIGH-ORDER AND POSITIVE FLUX
-        if self.positivity_flux_limiter in ["SIMPLE", "NASA"]:
+        if self.positivity_flux_limiter in ["SIMPLE", "NASA", "NASA-SMOOTH"]:
             # Evaluate first-order positivity preserving flux
             flux_xi_convective_pos, u_hat_xi_pos, alpha_hat_xi_pos, *_ \
             = self.convective_flux_solver_positive.compute_flux_xi(
                 primitives, conservatives, axis,
-                curvature, ml_setup
+                curvature=curvature, ml_setup=ml_setup, frozen_eos=frozen_eos,
             )
 
             if self.equation_type == "TWO-PHASE-LS":
@@ -270,6 +292,12 @@ class PositivityLimiterFlux:
             else:
                 volume_fraction = apertures = None
 
+            smooth_density = smooth_pressure = None
+            if self.positivity_flux_limiter == "NASA-SMOOTH":
+                flux_xi_convective, u_hat_xi, smooth_density, smooth_pressure = self._smooth_flux_blend(
+                    flux_xi_convective, flux_xi_convective_pos, u_hat_xi, u_hat_xi_pos,
+                    conservatives, primitives, lambda_pos, axis)
+
             # FIRST INTEGRATION CHECK - DENSITY & PARTIAL DENSITIES
             U_minus, U_plus = self.integrate_positivity(
                 conservatives=conservatives,
@@ -279,10 +307,22 @@ class PositivityLimiterFlux:
                 u_hat_xi=u_hat_xi,
                 axis=axis,
                 volume_fraction=volume_fraction,
-                apertures=apertures)
+                apertures=apertures,
+                is_double_flux=is_double_flux)
 
             theta = self.check_admissibility_for_density_and_volume_fraction(
-                U_minus, U_plus, apertures)
+                U_minus, U_plus, apertures, allow_boundary=smooth_density is not None)
+            invalid_flux = ~jnp.all(jnp.isfinite(flux_xi_convective), axis=0)
+            if u_hat_xi is not None:
+                invalid_flux |= ~jnp.isfinite(u_hat_xi)
+            if alpha_hat_xi is not None:
+                invalid_flux |= ~jnp.all(jnp.isfinite(alpha_hat_xi), axis=0)
+            if self.equation_information.is_solid_levelset:
+                invalid_flux &= apertures > 0.0
+            theta = theta.astype(bool) | invalid_flux
+            density_mask = theta.astype(bool)
+            if smooth_density is not None:
+                density_mask |= smooth_density
 
             flux_xi_convective, u_hat_xi, alpha_hat_xi, positivity_count = \
             self.apply_limiter_to_high_order_flux(flux_xi_convective,
@@ -300,10 +340,14 @@ class PositivityLimiterFlux:
                 u_hat_xi=u_hat_xi,
                 axis=axis,
                 volume_fraction=volume_fraction,
-                apertures=apertures)
+                apertures=apertures,
+                is_double_flux=is_double_flux)
 
             theta = self.check_admissibility_pressure_speed_of_sound(
-                U_minus, U_plus, apertures)
+                U_minus, U_plus, apertures, face_eos)
+            pressure_mask = theta.astype(bool)
+            if smooth_pressure is not None:
+                pressure_mask |= smooth_pressure
 
             flux_xi_convective, u_hat_xi, alpha_hat_xi, positivity_count = \
             self.apply_limiter_to_high_order_flux(flux_xi_convective,
@@ -312,8 +356,124 @@ class PositivityLimiterFlux:
                                                   u_hat_xi, u_hat_xi_pos,
                                                   alpha_hat_xi, alpha_hat_xi_pos)
 
-        return flux_xi_convective, u_hat_xi, alpha_hat_xi, positivity_count
+            # Verify the actual selected flux. A first-order label is not a
+            # guarantee for an arbitrary mixture EOS and time step.
+            U_minus, U_plus = self.integrate_positivity(
+                conservatives, primitives, lambda_pos, flux_xi_convective,
+                u_hat_xi, axis, volume_fraction, apertures, is_double_flux)
+            failed = (self.check_admissibility_for_density_and_volume_fraction(
+                U_minus, U_plus, apertures, allow_boundary=True).astype(bool)
+                | self.check_admissibility_pressure_speed_of_sound(
+                    U_minus, U_plus, apertures, face_eos).astype(bool))
+            nonfinite = (~jnp.all(jnp.isfinite(U_minus), axis=0)
+                         | ~jnp.all(jnp.isfinite(U_plus), axis=0)
+                         | ~jnp.all(jnp.isfinite(flux_xi_convective), axis=0))
+            failed = failed | nonfinite
+            if u_hat_xi is not None:
+                failed = failed | ~jnp.isfinite(u_hat_xi)
+            if alpha_hat_xi is not None:
+                failed = failed | ~jnp.all(jnp.isfinite(alpha_hat_xi), axis=0)
+            union = density_mask | pressure_mask
+            weights = jnp.arange(union.size, dtype=jnp.float64).reshape(union.shape) + 1.0
+            min_mass = jnp.minimum(jnp.min(U_minus[self.s_mass]), jnp.min(U_plus[self.s_mass]))
+            # These are diagnostics only; no EOS derivative is detached in the flux.
+            p_minus = self.equation_manager.get_primitives_from_conservatives(
+                U_minus, frozen_eos=face_eos[0])[self.ids_energy]
+            p_plus = self.equation_manager.get_primitives_from_conservatives(
+                U_plus, frozen_eos=face_eos[1])[self.ids_energy]
+            diagnostics = jax.lax.stop_gradient(jnp.stack([
+                jnp.sum(density_mask), jnp.sum(pressure_mask), jnp.sum(union),
+                jnp.sum(failed), jnp.sum(nonfinite), min_mass,
+                jnp.minimum(jnp.min(p_minus), jnp.min(p_plus)), jnp.sum(weights*union)]))
+            # Failure is explicit even for legacy callers that do not request
+            # diagnostics; host training code reports the failed face counts.
+            flux_xi_convective = jnp.where(failed, jnp.nan, flux_xi_convective)
+            if return_masks:
+                masks = jax.lax.stop_gradient(jnp.stack([density_mask, pressure_mask, failed]))
+
+        result = flux_xi_convective, u_hat_xi, alpha_hat_xi, positivity_count
+        if return_diagnostics:
+            result += (diagnostics,)
+        if return_masks:
+            result += (masks,)
+        return result
     
+    def _margin_coefficient(self, low_margin, high_margin):
+        """C1 conservative lower bound on the admissible high-order fraction.
+
+        For a>0, b>=max(-high_margin,0), a/(a+b) makes the
+        interpolated margin nonnegative. The positive-part upper bound
+        equals zero away from the transition, keeping unlimited fluxes.
+        """
+        a = jnp.maximum(low_margin, 0.0)
+        width = self.smooth_eta*jnp.hypot(jnp.hypot(low_margin, high_margin), self.eps.density)
+        x = -high_margin
+        r = jnp.clip(x/width, -1.0, 1.0)
+        b = jnp.where(x <= -width, 0.0,
+                      jnp.where(x >= width, x, 0.25*width*(r+1.0)**2))
+        denominator = a+b
+        coefficient = jnp.where(denominator > 0.0,
+                                a/jnp.where(denominator > 0.0, denominator, 1.0), 1.0)
+        # An absent species on both sides does not constrain the other flux
+        # components. Smoothness is asserted in the admissible interior only.
+        return jnp.where((low_margin == 0.0) & (high_margin >= 0.0), 1.0, coefficient)
+
+    @staticmethod
+    def _blend(low, high, theta):
+        """Equivalent convex blend evaluated from its nearer endpoint.
+
+        In particular theta=1 recovers high without cancelling low against
+        high-low. Both branches have the same exact value and derivative.
+        No derivative of theta or of either endpoint is frozen.
+        """
+        return jnp.where(theta <= 0.5, low+theta*(high-low),
+                         high+(1.0-theta)*(low-high))
+
+    def _smooth_flux_blend(self, high, low, velocity, velocity_low,
+                           conservatives, primitives, lambda_pos, axis):
+        """Sufficient conservative scaling for the zero-pb ideal-gas mixture.
+
+        Partial densities are affine in theta. E-|m|^2/(2*rho) is
+        concave for rho>0. The constant energy floor bounds p_epsilon
+        times every possible mixture Cv/R from above. No root-finding or
+        frozen limiter derivatives are used. The binary safety checks after
+        this method remain authoritative if the low-order endpoint fails.
+        """
+        finite = jnp.all(jnp.isfinite(high), axis=0) & jnp.isfinite(velocity)
+        high = jnp.where(finite, high, low)
+        velocity = jnp.where(finite, velocity, velocity_low)
+        low_states = self.integrate_positivity(
+            conservatives, primitives, lambda_pos, low, velocity_low, axis)
+        high_states = self.integrate_positivity(
+            conservatives, primitives, lambda_pos, high, velocity, axis)
+        theta_density = jnp.ones_like(velocity)
+        for lo, hi in zip(low_states, high_states):
+            # Leave a margin above the binary check's threshold; a limiting
+            # state exactly at zero would immediately trigger the safety net.
+            positive_mass = jnp.maximum(lo[self.s_mass], 0.0)
+            floor = 2*self.eps.density*(positive_mass/(positive_mass+2*self.eps.density))
+            bounds = self._margin_coefficient(lo[self.s_mass]-floor, hi[self.s_mass]-floor)
+            theta_density *= jnp.prod(bounds, axis=0)
+        theta_density = jnp.where(finite, theta_density, 0.0)
+        density_flux = self._blend(low, high, theta_density)
+        density_velocity = self._blend(velocity_low, velocity, theta_density)
+        density_states = self.integrate_positivity(
+            conservatives, primitives, lambda_pos, density_flux, density_velocity, axis)
+
+        def energy_margin(state):
+            rho = jnp.sum(state[self.s_mass], axis=0)
+            safe_rho = jnp.where(rho > 0.0, rho, 1.0)
+            return (state[self.ids_energy]
+                    - jnp.sum(state[self.vel_slices]**2, axis=0)/(2*safe_rho)
+                    - self.internal_energy_floor)
+
+        theta_energy = jnp.ones_like(velocity)
+        for lo, hi in zip(low_states, density_states):
+            theta_energy *= self._margin_coefficient(energy_margin(lo), energy_margin(hi))
+        return (self._blend(low, density_flux, theta_energy),
+                self._blend(velocity_low, density_velocity, theta_energy),
+                theta_density < 1.0, theta_energy < 1.0)
+
     def compute_positivity_preserving_sharpening_flux(
             self,
             flux_xi_convective: Array,
@@ -331,7 +491,7 @@ class PositivityLimiterFlux:
         lambda_pos = physical_timestep_size * one_cell_sizes_halos_xi * self.dim
 
         # TODO combine 4EQM and 5EQM
-        if self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        if self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             test_flux = flux_xi_convective - interface_regularization_flux_xi
             
             # CHECK PARTIAL DENSITIES AND VOLUME FRACTIONS
@@ -458,7 +618,8 @@ class PositivityLimiterFlux:
             u_hat_xi: Array,
             axis: jnp.int32,
             volume_fraction: Array = None,
-            apertures: Array = None
+            apertures: Array = None,
+            is_double_flux: bool = False,
             ) -> Tuple[Array, Array]:
         """Performs pseudo-integration for the positivity check.
 
@@ -522,9 +683,9 @@ class PositivityLimiterFlux:
                 conservatives_minus = conservatives_minus + 2.0 * lambda_pos_minus * flux_xi_convective
                 conservatives_plus = conservatives_plus - 2.0 * lambda_pos_plus * flux_xi_convective
 
-        elif self.positivity_flux_limiter == "NASA":
+        elif self.positivity_flux_limiter in ("NASA", "NASA-SMOOTH"):
             flux_xi_simple = self.equation_manager.get_fluxes_xi(primitives, conservatives, axis)
-            if self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+            if self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
                 # NOTE Set volume fraction flux in the simple flux to zero
                 flux_xi_simple = flux_xi_simple.at[self.s_volume_fraction].set(0.0)
 
@@ -537,15 +698,20 @@ class PositivityLimiterFlux:
                 conservatives_plus = conservatives_plus \
                     - 2.0 * lambda_pos_plus * apertures * (flux_xi_convective - flux_xi_simple[slice_plus])
             else:
+                flux_minus = flux_plus = flux_xi_convective
+                if is_double_flux:
+                    # The minus update belongs to the cell on the right.
+                    flux_plus = flux_xi_convective[:-1]
+                    flux_minus = flux_plus.at[self.ids_energy].set(flux_xi_convective[-1])
                 conservatives_minus = conservatives_minus \
-                    + 2.0 * lambda_pos_minus * (flux_xi_convective - flux_xi_simple[slice_minus])
+                    + 2.0 * lambda_pos_minus * (flux_minus - flux_xi_simple[slice_minus])
                 conservatives_plus = conservatives_plus \
-                    - 2.0 * lambda_pos_plus * (flux_xi_convective - flux_xi_simple[slice_plus])
+                    - 2.0 * lambda_pos_plus * (flux_plus - flux_xi_simple[slice_plus])
         
         else:
             raise NotImplementedError
 
-        if self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        if self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             # NOTE
             conservatives_minus = conservatives_minus.at[self.s_volume_fraction].add(
                 -2.0 * lambda_pos_minus * conservatives[(self.s_volume_fraction,)+(slice_minus)] * u_hat_xi)
@@ -564,7 +730,8 @@ class PositivityLimiterFlux:
             self,
             U_minus: Array,
             U_plus: Array,
-            apertures: Array = None
+            apertures: Array = None,
+            allow_boundary: bool = False,
             ) -> Array:
         
         if self.equation_type == "SINGLE-PHASE":
@@ -584,21 +751,36 @@ class PositivityLimiterFlux:
 
         elif self.equation_type == "DIFFUSE-INTERFACE-4EQM":
             # Check partial densities (rho_i alpha_i) > eps_density
+            # Pure phases lie on the boundary: the final low-order check
+            # accepts zero traces and roundoff, never a negative total density.
+            tolerance = 100*jnp.finfo(U_minus.dtype).eps*jnp.maximum(
+                1.0, jnp.maximum(jnp.sum(jnp.abs(U_minus[self.s_mass]), axis=0),
+                                  jnp.sum(jnp.abs(U_plus[self.s_mass]), axis=0)))
+            floor = -tolerance if allow_boundary else self.eps.density
             theta = jnp.where(
-                (jnp.minimum(U_minus[self.s_mass], U_plus[self.s_mass]) < self.eps.density).any(axis=0),
+                (jnp.minimum(U_minus[self.s_mass], U_plus[self.s_mass]) < floor).any(axis=0)
+                | (jnp.minimum(jnp.sum(U_minus[self.s_mass], axis=0),
+                               jnp.sum(U_plus[self.s_mass], axis=0)) < self.eps.density),
                 1, 0)
 
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             # Check partial densities and volume fractions
+            tolerance = 100*jnp.finfo(U_minus.dtype).eps*jnp.maximum(
+                1.0, jnp.maximum(jnp.sum(jnp.abs(U_minus[self.s_mass]), axis=0),
+                                  jnp.sum(jnp.abs(U_plus[self.s_mass]), axis=0)))
+            mass_floor = -tolerance if allow_boundary else self.eps.density
+            alpha_floor = -100*jnp.finfo(U_minus.dtype).eps if allow_boundary else self.eps.volume_fraction
             theta = jnp.where(
-                (jnp.minimum(U_minus[self.s_mass], U_plus[self.s_mass]) < self.eps.density).any(axis=0) |
-                (jnp.minimum(U_minus[self.s_volume_fraction], U_plus[self.s_volume_fraction])     < self.eps.volume_fraction).any(axis=0) |
-                (jnp.maximum(U_minus[self.s_volume_fraction], U_plus[self.s_volume_fraction])     > 1.0 - self.eps.volume_fraction).any(axis=0),
+                (jnp.minimum(U_minus[self.s_mass], U_plus[self.s_mass]) < mass_floor).any(axis=0) |
+                (jnp.minimum(U_minus[self.s_volume_fraction], U_plus[self.s_volume_fraction]) < alpha_floor).any(axis=0) |
+                (jnp.maximum(U_minus[self.s_volume_fraction], U_plus[self.s_volume_fraction]) > 1.0-alpha_floor).any(axis=0) |
+                (jnp.minimum(jnp.sum(U_minus[self.s_mass], axis=0), jnp.sum(U_plus[self.s_mass], axis=0)) < self.eps.density),
                 1, 0)
 
         else:
             raise NotImplementedError
 
+        theta = theta.astype(bool) | ~jnp.all(jnp.isfinite(U_minus), axis=0) | ~jnp.all(jnp.isfinite(U_plus), axis=0)
         if self.equation_information.is_solid_levelset:
             # If solid level-set is active, check admissibility only where apertures > 0, i.e., all fluid cell faces.
             theta = jnp.where(apertures > 0.0, theta, 0)  
@@ -609,10 +791,11 @@ class PositivityLimiterFlux:
             self,
             U_minus: Array,
             U_plus: Array,
-            apertures: Array = None
+            apertures: Array = None,
+            face_eos: Tuple[Array, Array] = (None, None),
             ) -> Array:
-        W_minus = self.equation_manager.get_primitives_from_conservatives(U_minus)
-        W_plus = self.equation_manager.get_primitives_from_conservatives(U_plus)
+        W_minus = self.equation_manager.get_primitives_from_conservatives(U_minus, frozen_eos=face_eos[0])
+        W_plus = self.equation_manager.get_primitives_from_conservatives(U_plus, frozen_eos=face_eos[1])
         pressure_minus = W_minus[self.ids_energy]
         pressure_plus = W_plus[self.ids_energy]
 
@@ -662,7 +845,7 @@ class PositivityLimiterFlux:
             #     (jnp.minimum(rhoe_minus - pb_minus, rhoe_plus - pb_plus) < self.eps.pressure), 1, 0
             # )
 
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             # CHECK PSEUDO SPEED OF SOUND
             pb_minus = self.material_manager.get_background_pressure(W_minus[self.s_volume_fraction])
             pb_plus = self.material_manager.get_background_pressure(W_plus[self.s_volume_fraction])
@@ -687,6 +870,7 @@ class PositivityLimiterFlux:
         else:
             raise NotImplementedError
 
+        theta = theta.astype(bool) | ~jnp.all(jnp.isfinite(W_minus), axis=0) | ~jnp.all(jnp.isfinite(W_plus), axis=0)
         if self.equation_information.is_solid_levelset:
             # If solid level-set is active, check admissibility only where apertures > 0, i.e., all fluid cell faces.
             theta = jnp.where(apertures > 0.0, theta, 0)  
@@ -763,13 +947,15 @@ class PositivityLimiterFlux:
         :rtype: Tuple[Array, Array, Array, jnp.int32]
         """
         positivity_count += jnp.sum(theta)
-        flux_xi_convective = theta * flux_xi_convective_pos + (1 - theta) * flux_xi_convective
+        # SIMPLE/NASA supply a binary mask. Select rather than multiply by
+        # zero: a rejected nonfinite value must not poison a valid fallback.
+        flux_xi_convective = jnp.where(theta, flux_xi_convective_pos, flux_xi_convective)
 
         if self.equation_type in ("DIFFUSE-INTERFACE-4EQM",
-                                  "DIFFUSE-INTERFACE-5EQM"):
-            u_hat_xi = theta * u_hat_xi_pos + (1 - theta) * u_hat_xi
+                                  "DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
+            u_hat_xi = jnp.where(theta, u_hat_xi_pos, u_hat_xi)
 
-        if self.equation_type == "DIFFUSE-INTERFACE-5EQM" and alpha_hat_xi is not None:
-            alpha_hat_xi = theta * alpha_hat_xi_pos + (1 - theta) * alpha_hat_xi
+        if self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER") and alpha_hat_xi is not None:
+            alpha_hat_xi = jnp.where(theta, alpha_hat_xi_pos, alpha_hat_xi)
         
         return flux_xi_convective, u_hat_xi, alpha_hat_xi, positivity_count

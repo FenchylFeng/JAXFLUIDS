@@ -316,7 +316,7 @@ class DiffuseInterfaceHandler():
         :rtype: Array
         """
 
-        if self.diffuse_interface_model == "5EQM":
+        if self.diffuse_interface_model in ("5EQM", "Thornber"):
             volume_fraction = conservatives[self.ids_volume_fraction]
         
         # volume_fraction = jnp.ones_like(volume_fraction) * (1.0 - 1e-8)

@@ -259,31 +259,40 @@ class HLLC(RiemannSolver):
         ) -> Tuple[Array, Array]:
         velocity_major_K = primitives_K[self.ids_velocity[axis]]
 
-        pre_factor_K = (wave_speed_simple_K - velocity_major_K) / (wave_speed_simple_K - wave_speed_contact) 
-
-        u_star_K = [
+        # Compute U*_K - U_K directly. Like MINMOD-AD's branchwise linear
+        # reconstruction, this removes cancelling intermediate expressions
+        # from both the forward evaluation and its derivative. In particular,
+        # the energy correction no longer divides by S_K - u_K.
+        if left_right_id == "L":
+            is_star_active = wave_speed_simple_K <= 0.0
+            wave_speed_K = jnp.minimum(wave_speed_simple_K, 0.0)
+        elif left_right_id == "R":
+            is_star_active = wave_speed_simple_K >= 0.0
+            wave_speed_K = jnp.maximum(wave_speed_simple_K, 0.0)
+        else:
+            raise NotImplementedError
+        delta_velocity = jnp.where(
+            is_star_active, wave_speed_contact - velocity_major_K, 0.0)
+        denominator = jnp.where(
+            is_star_active, wave_speed_simple_K - wave_speed_contact, 1.0)
+        correction_factor = delta_velocity / denominator
+        delta_u_star_K = [
             *primitives_K[self.s_mass],
             rho_K,
             rho_K,
             rho_K,
-            conservatives_K[self.ids_energy] + (wave_speed_contact - velocity_major_K) * (rho_K * wave_speed_contact + p_K_prime / (wave_speed_simple_K - velocity_major_K) ),
+            conservatives_K[self.ids_energy] + p_K_prime
+            + rho_K * wave_speed_contact * (wave_speed_simple_K - velocity_major_K),
         ]
-        u_star_K[self.ids_velocity[axis]] *= wave_speed_contact
-        u_star_K[self.velocity_minor[axis][0]] *= primitives_K[self.velocity_minor[axis][0]]
-        u_star_K[self.velocity_minor[axis][1]] *= primitives_K[self.velocity_minor[axis][1]]
-        u_star_K = pre_factor_K * jnp.stack(u_star_K)
-
-        if left_right_id == "L":
-            wave_speed_K = jnp.minimum(wave_speed_simple_K, 0.0)
-        elif left_right_id == "R":
-            wave_speed_K = jnp.maximum(wave_speed_simple_K, 0.0)
-        else:
-            raise NotImplementedError
+        delta_u_star_K[self.ids_velocity[axis]] *= wave_speed_simple_K
+        delta_u_star_K[self.velocity_minor[axis][0]] *= primitives_K[self.velocity_minor[axis][0]]
+        delta_u_star_K[self.velocity_minor[axis][1]] *= primitives_K[self.velocity_minor[axis][1]]
+        delta_u_star_K = correction_factor * jnp.stack(delta_u_star_K)
 
         fluxes_K = self.equation_manager.get_fluxes_xi(primitives_K, conservatives_K, axis)
 
-        flux_star_K = fluxes_K + wave_speed_K * (u_star_K - conservatives_K)
-        velocity_star_K = velocity_major_K + wave_speed_K * (pre_factor_K - 1.0)
+        flux_star_K = fluxes_K + wave_speed_K * delta_u_star_K
+        velocity_star_K = velocity_major_K + wave_speed_K * correction_factor
 
         return flux_star_K, velocity_star_K
 
@@ -296,6 +305,7 @@ class HLLC(RiemannSolver):
             axis: int, 
             curvature_L: Array,
             curvature_R: Array,
+            frozen_eos: Array = None,
             **kwargs
             ) -> Tuple[Array, Array, Array]:
         """
@@ -336,18 +346,36 @@ class HLLC(RiemannSolver):
             u_L, u_R, p_L_prime, p_R_prime, rho_L, rho_R, 
             wave_speed_simple_L, wave_speed_simple_R,)
 
-        flux_star_L, velocity_star_L = self._compute_flux_star_K_5eqm(
+        # Only the selected star region contributes. Substitute the local
+        # velocity in the other region before its potentially singular divide;
+        # a where on the final flux alone cannot fix an invalid reverse tape.
+        contact_L = jnp.where(wave_speed_contact >= 0.0, wave_speed_contact, u_L)
+        contact_R = jnp.where(wave_speed_contact <= 0.0, wave_speed_contact, u_R)
+        flux_star_L, velocity_star_L = self._compute_flux_star_K_4eqm(
             primitives_L, conservatives_L, rho_L, p_L_prime,
-            wave_speed_simple_L, wave_speed_contact, axis, "L")
-        flux_star_R, velocity_star_R = self._compute_flux_star_K_5eqm(
+            wave_speed_simple_L, contact_L, axis, "L")
+        flux_star_R, velocity_star_R = self._compute_flux_star_K_4eqm(
             primitives_R, conservatives_R, rho_R, p_R_prime,
-            wave_speed_simple_R, wave_speed_contact, axis, "R")
+            wave_speed_simple_R, contact_R, axis, "R")
 
-        # Kind of Toro 10.71
-        fluxes_xi = 0.5 * (1.0 + jnp.sign(wave_speed_contact)) * flux_star_L \
-                  + 0.5 * (1.0 - jnp.sign(wave_speed_contact)) * flux_star_R
+        # Preserve the original average of both derivatives at S_star=0.
+        fluxes_xi = jnp.where(wave_speed_contact > 0.0, flux_star_L,
+            jnp.where(wave_speed_contact < 0.0, flux_star_R,
+                      0.5*flux_star_L + 0.5*flux_star_R))
+        u_hat = jnp.where(wave_speed_contact > 0.0, velocity_star_L,
+            jnp.where(wave_speed_contact < 0.0, velocity_star_R,
+                      0.5*velocity_star_L + 0.5*velocity_star_R))
 
-        u_hat = 0.5 * (1.0 + jnp.sign(wave_speed_contact)) * velocity_star_L \
-              + 0.5 * (1.0 - jnp.sign(wave_speed_contact)) * velocity_star_R
+        if frozen_eos is not None:
+            # With shared waves, the star energy flux is affine in the input
+            # total energy. Its slope is the corresponding star velocity.
+            beta_L = self.material_manager.get_ideal_gas_energy_coefficient(primitives_L[self.s_mass])
+            beta_R = self.material_manager.get_ideal_gas_energy_coefficient(primitives_R[self.s_mass])
+            energy_from_L = flux_star_L[self.ids_energy] + velocity_star_L * p_L * (frozen_eos - beta_L)
+            energy_from_R = flux_star_R[self.ids_energy] + velocity_star_R * p_R * (frozen_eos - beta_R)
+            double_flux_energy = jnp.where(wave_speed_contact > 0.0, energy_from_L,
+                jnp.where(wave_speed_contact < 0.0, energy_from_R,
+                          0.5*energy_from_L + 0.5*energy_from_R))
+            fluxes_xi = jnp.concatenate((fluxes_xi[:self.ids_energy], double_flux_energy), axis=0)
 
         return fluxes_xi, u_hat, None

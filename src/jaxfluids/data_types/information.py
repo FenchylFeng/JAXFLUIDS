@@ -55,6 +55,10 @@ class PositivityCounter(NamedTuple):
     flux_limiter: int = None
     acdi_limiter: int = None
     volume_fraction_limiter: int = None
+    # Directional columns: density/pressure/unique/failure/nonfinite counts,
+    # minimum partial density, minimum pressure, mask checksum, interpolation.
+    flux_diagnostics: Array = None
+    flux_masks: Tuple = None
 
 class PositivityStateInformation(NamedTuple):
     """Contains minimum and maximum values

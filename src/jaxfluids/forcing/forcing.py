@@ -343,8 +343,10 @@ class Forcing:
         else:
             mask_real = jnp.ones_like(temperature_error)
 
-        if equation_type == "DIFFUSE-INTERFACE-5EQM":
-            R = self.material_manager.get_specific_gas_constant()
+        if equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
+            partial_densities = primitives[(s_mass,) + (...,nhx,nhy,nhz)]
+            mass_fractions = self.material_manager.get_mass_fraction(partial_densities)
+            R = self.material_manager.get_specific_gas_constant(Y_i=mass_fractions)
             alpha_i = primitives[(s_volume_fraction,) + (...,nhx,nhy,nhz)]
             gamma = self.material_manager.get_gamma(alpha_i=alpha_i)
         
@@ -364,7 +366,7 @@ class Forcing:
         
         # BUILD FORCING VECTOR
         # TODO building vector better than returning only entry for energy???
-        if equation_type == "DIFFUSE-INTERFACE-5EQM":
+        if equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             forcing = [jnp.zeros_like(forcing) for i in range(no_fluids+3)] \
                 + [forcing] + [jnp.zeros_like(forcing) for i in range(no_fluids-1)]
         

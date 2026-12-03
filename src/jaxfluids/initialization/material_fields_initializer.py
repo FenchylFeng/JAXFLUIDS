@@ -339,11 +339,14 @@ class MaterialFieldsInitializer:
             primitives_1 = np.concatenate([density_1, velocity_1, pressure_1], axis=axis_expand)
             primitives = np.stack([primitives_0, primitives_1], axis=axis_expand+1)
                             
-        # DIFFUSE-INTERFACE-5EQM
-        elif equation_type == "DIFFUSE-INTERFACE-5EQM":
+        # Diffuse-interface models share partial densities, velocity and pressure.
+        # 5EQM transports volume fractions, Thornber transports averaged number
+        # fractions in the same buffer layout; 4EQM derives its alpha from EOS.
+        elif equation_type in ("DIFFUSE-INTERFACE-4EQM", "DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             no_fluids = self.equation_information.no_fluids
             alpharho_list = [ "alpharho_%i" %ii for ii in range(no_fluids)  ]
-            alpha_list = [ "alpha_%i" %ii for ii in range(no_fluids - 1) ]
+            alpha_list = ([f"alpha_{i}" for i in range(no_fluids - 1)]
+                          if equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER") else [])
             for quantity in ["velocity", "pressure"] + alpharho_list + alpha_list:
                 assert quantity in primes_restart, f"{quantity:s} not in restart file {restart_file_path:s}."
             alpharho = []
@@ -353,8 +356,8 @@ class MaterialFieldsInitializer:
             pressure = load_function("primitives/pressure", **load_function_inputs)
             velocity = load_function("primitives/velocity", **load_function_inputs, is_vector_buffer=True)
             alpha = []
-            for i in range(no_fluids - 1):
-                alpha_i = load_function("primitives/alpha_%i" % i, **load_function_inputs)
+            for quantity in alpha_list:
+                alpha_i = load_function(f"primitives/{quantity}", **load_function_inputs)
                 alpha.append(alpha_i)
             alpharho = expand_buffers(*alpharho, axis=axis_expand)
             alpha = expand_buffers(*alpha, axis=axis_expand)
@@ -460,7 +463,7 @@ class MaterialFieldsInitializer:
         if equation_type == "TWO-PHASE-LS":
             buffer_shape = tuple([no_primes-3+dim,2,*number_of_cells])
         elif equation_type in ("SINGLE-PHASE",
-                               "DIFFUSE-INTERFACE-4EQM", "DIFFUSE-INTERFACE-5EQM",
+                               "DIFFUSE-INTERFACE-4EQM", "DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER",
                                ):
             buffer_shape = tuple([no_primes-3+dim,*number_of_cells])
         else:
@@ -672,7 +675,7 @@ class MaterialFieldsInitializer:
             leading_dim = no_primes
             primes_init = _read_prime_state(self.initial_condition_primitives)
 
-            if equation_type in ("DIFFUSE-INTERFACE-5EQM",):
+            if equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER",):
 
                 if self.initial_condition_primitives._fields == self.equation_information.primes_tuple_:
                     # If initial_condition via (rho_1, rho_2, u, v, w, p, alpha_0),
@@ -720,4 +723,3 @@ class MaterialFieldsInitializer:
             conservatives, primitives, temperature)
         
         return material_fields
-    

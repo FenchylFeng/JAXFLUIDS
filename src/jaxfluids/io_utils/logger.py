@@ -353,7 +353,7 @@ class Logger:
             print_list = [f"POSITIVITY STATE"]
             if diffuse_interface_model:
                 print_list += [ f"MIN ALPHARHO                       = {positivity_state.min_alpharho:8.7e}" ]
-                if diffuse_interface_model == "5EQM":
+                if diffuse_interface_model in ("5EQM", "Thornber"):
                     print_list += [ f"MIN ALPHA                          = {positivity_state.min_alpha:8.7e}" ]
                     print_list += [ f"MAX ALPHA                          = {positivity_state.max_alpha:8.7e}" ]
             print_list += [ f"MIN DENSITY                        = {positivity_state.min_density:4.4e}" ]
@@ -514,7 +514,7 @@ class Logger:
                             print_list += [ f"COUNT CDI/ACDI FLUX LIMITER        = {positivity_counter.acdi_limiter:d}"]
                     if diffuse_interface_model:
                         print_list += [ f"MIN ALPHARHO                       = {positivity_state.min_alpharho:8.7e}" ]
-                        if diffuse_interface_model == "5EQM":
+                        if diffuse_interface_model in ("5EQM", "Thornber"):
                             print_list += [ f"MIN ALPHA                          = {positivity_state.min_alpha:8.7e}" ]
                             print_list += [ f"MAX ALPHA                          = {positivity_state.max_alpha:8.7e}" ]
                     print_list += [ f"MIN DENSITY                        = {positivity_state.min_density:4.4e}" ]

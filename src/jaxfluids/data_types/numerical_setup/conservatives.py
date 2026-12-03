@@ -40,6 +40,10 @@ class HighOrderGodunovSetup(NamedTuple):
     reconstruction_variable: str
     frozen_state: str
     catum_setup: CATUMSetup = None
+    smooth_eta: float = 0.01
+    cvisc: float = 0.0
+    cvisc_smoothing_velocity: float = 0.0
+    is_double_flux: bool = False
 
 class FluxSplittingSetup(NamedTuple):
     flux_splitting: str
@@ -81,6 +85,7 @@ class PositivitySetup(NamedTuple):
     is_thinc_interpolation_limiter: bool
     is_volume_fraction_limiter: bool
     is_acdi_flux_limiter: bool
+    save_flux_masks: bool = False
 
 class ConservativesSetup(NamedTuple):
     halo_cells: int

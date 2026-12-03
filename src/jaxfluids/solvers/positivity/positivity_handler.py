@@ -126,7 +126,10 @@ class PositivityHandler:
             curvature: Array, 
             physical_timestep_size: float, 
             axis: int, 
-            ml_setup: MachineLearningSetup = None
+            ml_setup: MachineLearningSetup = None,
+            return_diagnostics: bool = False,
+            return_masks: bool = False,
+            frozen_eos: Array = None,
             ) -> Tuple[Array, Array, Array, int]:
         return self.positivity_limiter_flux.compute_positivity_preserving_flux(
             flux_xi_convective,
@@ -142,6 +145,9 @@ class PositivityHandler:
             physical_timestep_size,
             axis,
             ml_setup,
+            return_diagnostics=return_diagnostics,
+            return_masks=return_masks,
+            frozen_eos=frozen_eos,
         )
     
     def compute_positivity_preserving_sharpening_flux(
@@ -226,7 +232,7 @@ def get_positvity_state_info(
         min_density  = jnp.min(primes_real[ids_mass])
         min_pressure = jnp.min(primes_real[ids_energy])
 
-    elif equation_type == "DIFFUSE-INTERFACE-5EQM":
+    elif equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
         min_alpharho = jnp.min(primitives[s_mass], initial=initial_min, where=mask_real)
         min_alpha = jnp.min(primitives[s_volume_fraction], initial=initial_min, where=mask_real) 
         max_alpha = jnp.max(primitives[s_volume_fraction], initial=initial_max, where=mask_real)
@@ -252,7 +258,7 @@ def get_positvity_state_info(
     if domain_information.is_parallel:
         min_pressure = jax.lax.pmin(min_pressure, axis_name="i")
         min_density = jax.lax.pmin(min_density, axis_name="i")
-        if equation_type == "DIFFUSE-INTERFACE-5EQM":
+        if equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             min_alpharho = jax.lax.pmin(min_alpharho, axis_name="i")
             min_alpha = jax.lax.pmin(min_alpha, axis_name="i")
             max_alpha = jax.lax.pmax(max_alpha, axis_name="i")

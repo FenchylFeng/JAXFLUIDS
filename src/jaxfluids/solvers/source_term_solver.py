@@ -214,7 +214,7 @@ class SourceTermSolver:
         volume_fraction_at_cf = None
         mass_fraction_at_cf = None
 
-        if equation_type == "DIFFUSE-INTERFACE-5EQM":
+        if equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             volume_fraction_at_cf = self.reconstruct_stencil_ui.reconstruct_xi(
                 primitives[self.s_volume_fraction], axis)
 
@@ -295,7 +295,7 @@ class SourceTermSolver:
         volume_fraction_at_cf = None
         mass_fraction_at_cf = None
 
-        if equation_type == "DIFFUSE-INTERFACE-5EQM":
+        if equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             volume_fraction_at_cf = self.reconstruct_stencil_ui.reconstruct_xi(
                 primitives[self.s_volume_fraction], axis)            
 
@@ -622,7 +622,7 @@ class SourceTermSolver:
                 tmp = conservatives.at[self.ids_energy].add(primitives[self.ids_energy])[...,nhx,nhy,nhz]
                 geometric_source -= one_radial_coord * radial_velocity * tmp
 
-                if self.equation_information.equation_type == "DIFFUSE-INTERFACE-5EQM":
+                if self.equation_information.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
                     # NOTE there is no source term for the advection equation
                     # of the volume fraction field due to u * grad(alpha)
                     geometric_source = geometric_source.at[self.ids_volume_fraction].set(0.0)

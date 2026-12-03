@@ -16,9 +16,12 @@ class LaxFriedrichs(RiemannSolver):
             material_manager: MaterialManager, 
             equation_manager: EquationManager,
             signal_speed: Callable,
+            *,
+            is_parallel: bool = False,
             **kwargs
             ) -> None:
         super().__init__(material_manager, equation_manager, signal_speed)
+        self.is_parallel = is_parallel
 
     def _solve_riemann_problem_xi_single_phase(
             self, 
@@ -44,8 +47,38 @@ class LaxFriedrichs(RiemannSolver):
             
         return fluxes_xi, None, None
 
-    def _solve_riemann_problem_xi_diffuse_four_equation():
-        raise NotImplementedError
+    def _solve_riemann_problem_xi_diffuse_four_equation(
+            self,
+            primitives_L: Array,
+            primitives_R: Array,
+            conservatives_L: Array,
+            conservatives_R: Array,
+            axis: int,
+            frozen_eos: Array = None,
+            **kwargs
+        ) -> Tuple[Array, Array, None]:
+        """Use one Lax-Friedrichs dissipation speed for all faces in this direction."""
+        if self.is_surface_tension:
+            raise NotImplementedError("4EQM Lax-Friedrichs does not support surface tension.")
+
+        u_L = primitives_L[self.ids_velocity[axis]]
+        u_R = primitives_R[self.ids_velocity[axis]]
+        c_L = self.material_manager.get_speed_of_sound(primitives_L)
+        c_R = self.material_manager.get_speed_of_sound(primitives_R)
+        alpha = jnp.max(jnp.maximum(jnp.abs(u_L) + c_L, jnp.abs(u_R) + c_R))
+        if self.is_parallel:
+            alpha = jax.lax.pmax(alpha, axis_name="i")
+
+        flux_L = self.equation_manager.get_fluxes_xi(primitives_L, conservatives_L, axis)
+        flux_R = self.equation_manager.get_fluxes_xi(primitives_R, conservatives_R, axis)
+        flux = 0.5 * flux_L + 0.5 * flux_R - (0.5 * alpha) * (conservatives_R - conservatives_L)
+        if frozen_eos is not None:
+            shift_L = self._frozen_energy_shift_4eqm(primitives_L, frozen_eos)
+            shift_R = self._frozen_energy_shift_4eqm(primitives_R, frozen_eos)
+            energy = (flux[self.ids_energy] + (0.5 * u_L) * shift_L
+                      + (0.5 * u_R) * shift_R - (0.5 * alpha) * (shift_R - shift_L))
+            flux = jnp.concatenate((flux[:self.ids_energy], energy), axis=0)
+        return flux, 0.5 * u_L + 0.5 * u_R, None
 
     def _solve_riemann_problem_xi_diffuse_five_equation(
             self, 
@@ -87,4 +120,3 @@ class LaxFriedrichs(RiemannSolver):
             alpha_hat = None
 
         return fluxes_xi, u_hat, alpha_hat
-    

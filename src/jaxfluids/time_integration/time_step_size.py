@@ -9,7 +9,10 @@ from jaxfluids.levelset.fluid_solid.solid_properties_manager import SolidPropert
 from jaxfluids.data_types.numerical_setup import NumericalSetup
 
 from jaxfluids.config import precision
+from jaxfluids.solvers.convective_fluxes.artificial_viscosity import ArtificialViscosity
+from jaxfluids.solvers.riemann_solvers.LaxFriedrichs import LaxFriedrichs
 from jaxfluids.materials import DICT_MATERIAL
+from jaxfluids.diffuse_interface.molecular_diffusion import FickDiffusion, MolecularDiffusion
 from jaxfluids.levelset.geometry.mask_functions import compute_fluid_masks, compute_cut_cell_mask_sign_change_based
 
 def compute_time_step_size(
@@ -76,7 +79,7 @@ def compute_time_step_size(
         if equation_information.is_compute_temperature:
             temperature = temperature[...,nhx,nhy,nhz]
 
-        if equation_type == "DIFFUSE-INTERFACE-5EQM":
+        if equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             alpha = primitives[(s_volume_fraction,) + (...,nhx,nhy,nhz)]
 
         # COMPUTE MASKS
@@ -101,12 +104,51 @@ def compute_time_step_size(
             )
 
         abs_velocity = 0.0
+        godunov = numerical_setup.conservatives.convective_fluxes.godunov
+        # Cover the additional smooth LLF wave speed in the cell CFL bound.
+        velocity_factor = 1.0
+        smooth_factor = 1.0
+        if godunov is not None:
+            name = godunov.riemann_solver.__name__
+            if name == 'SmoothRusanov':
+                smooth_factor = 1.0+1.5*godunov.smooth_eta
+            elif name in ('SmoothHLL', 'SmoothHLLC'):
+                # Conservative envelope for Roe/Einfeldt intermediate speeds
+                # plus the smooth bounds. Fixed-dt callers must validate dt.
+                velocity_factor = smooth_factor = 3.0+1.5*godunov.smooth_eta
         for i in domain_information.active_axes_indices:
             id_vel = equation_information.ids_velocity[i]
-            abs_velocity += (jnp.abs(primitives[id_vel,...,nhx,nhy,nhz]) + speed_of_sound)
+            abs_velocity += (velocity_factor*jnp.abs(primitives[id_vel,...,nhx,nhy,nhz]) + smooth_factor*speed_of_sound)
             if levelset_model:
                 abs_velocity *= mask_real[..., nhx_,nhy_,nhz_]
         dt = min_cell_size / (jnp.max(abs_velocity) + EPS)
+
+        advective_rate = abs_velocity / min_cell_size
+        if (active_physics_setup.is_convective_flux
+                and equation_type == "DIFFUSE-INTERFACE-4EQM"
+                and godunov is not None and godunov.riemann_solver is LaxFriedrichs):
+            # Estimate the face wave speeds from the cells and axial halos.
+            advective_rate = 0.0
+            for axis, min_dx in zip(active_axes_indices, domain_information.smallest_cell_sizes):
+                slices = [nhx, nhy, nhz]
+                slices[axis] = slice(None)
+                states = primitives[(..., *slices)]
+                velocity = states[equation_information.ids_velocity[axis]]
+                sound_speed = material_manager.get_speed_of_sound(states)
+                max_speed = jnp.max(jnp.abs(velocity) + sound_speed)
+                if domain_information.is_parallel:
+                    max_speed = jax.lax.pmax(max_speed, axis_name="i")
+                advective_rate += max_speed / min_dx
+            dt = 1.0 / (advective_rate + EPS)
+
+        if godunov is not None and godunov.cvisc > 0.0:
+            avisc = ArtificialViscosity(
+                domain_information, equation_information, godunov.cvisc,
+                godunov.cvisc_smoothing_velocity)
+            # Add advective and diffusive rates; min(dt_adv, dt_diff) alone
+            # does not cover their combined forward-Euler restriction.
+            rate = avisc.cell_diffusion_rate(primitives)
+            dt = 1.0 / (jnp.max(advective_rate + rate) + EPS)
 
         # VISCOUS CONTRIBUTION
         if active_physics_setup.is_viscous_flux:
@@ -146,6 +188,17 @@ def compute_time_step_size(
         #         self.diffuse_interface_handler.compute_diffusion_sharpening_timestep(
         #             primitives)
         #     dt = jnp.minimum(dt, dt_diffusion_sharpening)
+
+        molecular_setup = numerical_setup.diffuse_interface.molecular_diffusion
+        if molecular_setup.is_active and molecular_setup.diffusivity > 0:
+            diffusion_class = (FickDiffusion if equation_type == "DIFFUSE-INTERFACE-4EQM"
+                               else MolecularDiffusion)
+            molecular = diffusion_class(domain_information, equation_information,
+                                            material_manager, molecular_setup)
+            # Add rates rather than taking independent minima: number fraction
+            # propagates at u + diffusion drift (paper Eqs. 44,47).
+            added_rate = molecular.stability_rate(primitives)
+            dt = 1.0 / (1.0/dt + jnp.max(added_rate) + EPS)
 
         # PARALLEL
         if domain_information.is_parallel:

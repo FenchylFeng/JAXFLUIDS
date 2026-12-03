@@ -320,7 +320,7 @@ class HDF5Writer():
                     
             elif quantity in ["density", "mass"]:
                 if equation_type in ("DIFFUSE-INTERFACE-4EQM",
-                                     "DIFFUSE-INTERFACE-5EQM",
+                                     "DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER",
                                     ):
                     buffer = self.material_manager.get_density(primitives)
                 else:

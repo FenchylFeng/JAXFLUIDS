@@ -9,6 +9,7 @@ from jaxfluids.data_types.information import PositivityCounter, DiscretizationCo
 from jaxfluids.data_types.numerical_setup import NumericalSetup
 from jaxfluids.data_types.ml_buffers import MachineLearningSetup
 from jaxfluids.diffuse_interface.diffuse_interface_handler import DiffuseInterfaceHandler
+from jaxfluids.diffuse_interface.molecular_diffusion import FickDiffusion, MolecularDiffusion
 from jaxfluids.domain.domain_information import DomainInformation 
 from jaxfluids.equation_manager import EquationManager
 from jaxfluids.halos.halo_manager import HaloManager
@@ -59,6 +60,7 @@ class SpaceSolver:
         self.eps = precision.get_eps()
 
         convective_fluxes_setup = numerical_setup.conservatives.convective_fluxes
+        self.is_double_flux = getattr(convective_fluxes_setup.godunov, "is_double_flux", False)
         positivity_setup = numerical_setup.conservatives.positivity
         diffuse_interface_setup = numerical_setup.diffuse_interface
 
@@ -85,8 +87,16 @@ class SpaceSolver:
 
         self.levelset_handler = levelset_handler
         self.diffuse_interface_handler = diffuse_interface_handler
+        molecular_setup = numerical_setup.diffuse_interface.molecular_diffusion
+        model = numerical_setup.diffuse_interface.model
+        diffusion_class = FickDiffusion if model == "4EQM" else MolecularDiffusion
+        self.molecular_diffusion = (diffusion_class(domain_information,
+            equation_manager.equation_information, material_manager, molecular_setup)
+            if molecular_setup.is_active or model == "Thornber" else None)
+        self.is_molecular_diffusion = molecular_setup.is_active and molecular_setup.diffusivity > 0
         self.positivity_handler = positivity_handler
         self.is_flux_limiter = not positivity_setup.flux_limiter in (None, False)
+        self.save_flux_masks = positivity_setup.save_flux_masks
         self.is_interpolation_limiter = positivity_setup.is_interpolation_limiter
         self.is_thinc_interpolation_limiter = positivity_setup.is_thinc_interpolation_limiter
         self.is_thinc_reconstruction = numerical_setup.diffuse_interface.thinc.is_thinc_reconstruction
@@ -165,7 +175,8 @@ class SpaceSolver:
             interface_cells: LevelsetSolidCellIndicesField = None,
             forcing_buffers: ForcingBuffers = None,
             ml_setup: MachineLearningSetup = None,
-            is_feed_forward: bool = False
+            is_feed_forward: bool = False,
+            frozen_eos: Array = None,
         ) -> Tuple[IntegrationBuffers, PositivityCounter, DiscretizationCounter]:
         """Computes the right-hand-side of the Navier-Stokes equations
         depending  on active physics and active axis.
@@ -222,7 +233,7 @@ class SpaceSolver:
         nhx_,nhy_,nhz_ = self.domain_information.domain_slices_geometry
 
         # VOLUME FRACTION EDGE HALOS
-        if self.equation_type in ("DIFFUSE-INTERFACE-4EQM", "DIFFUSE-INTERFACE-5EQM"):
+        if self.equation_type in ("DIFFUSE-INTERFACE-4EQM", "DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             is_thinc = self.numerical_setup.diffuse_interface.thinc.is_thinc_reconstruction
             is_diffusion_sharpening = self.numerical_setup.diffuse_interface.diffusion_sharpening.is_diffusion_sharpening
             is_interface_compression = self.numerical_setup.diffuse_interface.interface_compression.is_interface_compression
@@ -246,7 +257,7 @@ class SpaceSolver:
         # DIFFUSE-INTERFACE SPECIFIC
         # Compute curvature
         # TODO deniz: also compute normal here?
-        if is_surface_tension and self.equation_information.diffuse_interface_model == "5EQM":
+        if is_surface_tension and self.equation_information.diffuse_interface_model in ("5EQM", "Thornber"):
             curvature = self.diffuse_interface_handler.compute_curvature(primitives[self.ids_volume_fraction])
         else:
             curvature = None
@@ -286,6 +297,11 @@ class SpaceSolver:
             rhs_solid_velocity_list = []
             rhs_solid_energy_list = []
 
+        if self.is_double_flux and frozen_eos is None:
+            frozen_eos = self.material_manager.get_ideal_gas_energy_coefficient(primitives[self.s_mass])
+
+        flux_diagnostics = jnp.zeros((3, 9), dtype=self.dtype)
+        flux_masks = [None, None, None]
         for axis in self.active_axes_indices:
             rhs_buffers_euler_xi, positivity_counter_xi, discretization_counter_xi = \
             self.compute_rhs_xi(
@@ -295,7 +311,8 @@ class SpaceSolver:
                 interface_velocity, interface_pressure,
                 solid_velocity, solid_temperature,
                 curvature,
-                ml_setup)
+                ml_setup,
+                frozen_eos=frozen_eos)
 
             if precision.is_consistent_summation and self.domain_information.dim == 3:
                 # NOTE consistent summation of the directional fluxes
@@ -331,6 +348,9 @@ class SpaceSolver:
 
             if self.is_flux_limiter and positivity_counter_xi.flux_limiter is not None:
                 positivity_count_flux += positivity_counter_xi.flux_limiter
+                if self.save_flux_masks:
+                    flux_masks[axis] = positivity_counter_xi.flux_masks
+            flux_diagnostics = flux_diagnostics.at[axis].set(positivity_counter_xi.flux_diagnostics)
 
             if is_interface_regularization:
                 if discretization_counter_xi.acdi is not None:
@@ -443,7 +463,9 @@ class SpaceSolver:
             positivity_count_thinc,
             positivity_count_flux,
             positivity_count_acdi,
-            None
+            None,
+            flux_diagnostics,
+            tuple(flux_masks) if self.save_flux_masks else None
         )
 
         discretization_counter = DiscretizationCounter(count_acdi, None)
@@ -470,6 +492,7 @@ class SpaceSolver:
             solid_temperature: Array = None,
             curvature: Array = None,
             ml_setup: MachineLearningSetup = None,
+            frozen_eos: Array = None,
         ) -> Tuple[EulerIntegrationBuffers, PositivityCounter, DiscretizationCounter]:
 
         is_convective_flux = self.numerical_setup.active_physics.is_convective_flux
@@ -507,6 +530,8 @@ class SpaceSolver:
         positivity_count_thinc_xi = None
         positivity_count_flux_xi = None
         positivity_count_acdi_xi = None
+        flux_diagnostics_xi = jnp.zeros(8, dtype=self.dtype)
+        flux_masks_xi = None
 
         count_thinc_xi = None
         count_acdi_xi = None
@@ -518,6 +543,7 @@ class SpaceSolver:
 
         # CONVECTIVE CONTRIBUTION
         if is_convective_flux:
+            flux_kwargs = {"frozen_eos": frozen_eos} if frozen_eos is not None else {}
             flux_xi_convective, u_hat_xi, alpha_hat_xi, \
             positivity_count_interpolation_xi, positivity_count_thinc_xi \
             = self.convective_flux_solver.compute_flux_xi(
@@ -525,21 +551,28 @@ class SpaceSolver:
                 curvature=curvature,
                 volume_fraction=volume_fraction[0] if self.equation_type == "DIFFUSE-INTERFACE-4EQM" else None,
                 apertures=apertures,
-                ml_setup=ml_setup
+                ml_setup=ml_setup,
+                **flux_kwargs,
             )
 
             # POSITIVITY FIX
             if self.is_flux_limiter:
                 # TODO INCLUDE INTERFACE FLUX LEVELSET
-                flux_xi_convective, u_hat_xi, alpha_hat_xi, positivity_count_flux_xi \
-                = self.positivity_handler.compute_positivity_preserving_flux(
+                limited = self.positivity_handler.compute_positivity_preserving_flux(
                     flux_xi_convective, u_hat_xi, alpha_hat_xi,
                     primitives, conservatives, temperature, levelset, volume_fraction,
                     apertures[axis] if apertures is not None else None, 
                     curvature, physical_timestep_size,
-                    axis, ml_setup
+                    axis, ml_setup, return_diagnostics=True, return_masks=self.save_flux_masks,
+                    frozen_eos=frozen_eos,
                 )
+                flux_xi_convective, u_hat_xi, alpha_hat_xi, positivity_count_flux_xi, flux_diagnostics_xi = limited[:5]
+                if self.save_flux_masks:
+                    flux_masks_xi = limited[5]
 
+            if frozen_eos is not None:
+                energy_flux_for_right_cell = flux_xi_convective[-1]
+                flux_xi_convective = flux_xi_convective[:-1]
             flux_xi += flux_xi_convective
 
 
@@ -585,6 +618,19 @@ class SpaceSolver:
                 flux_xi = flux_xi.at[self.ids_energy].add(heat_flux_xi)
 
 
+        if self.is_molecular_diffusion and self.equation_type == "DIFFUSE-INTERFACE-4EQM":
+            flux_xi = self.molecular_diffusion.add_flux(flux_xi, primitives, axis)
+        elif self.is_molecular_diffusion:
+            if is_convective_flux:
+                flux_xi, number_velocity = self.molecular_diffusion.correct_flux(
+                    flux_xi, primitives, u_hat_xi, axis,
+                    self.convective_flux_solver.reconstruction_stencil)
+            else:
+                flux_xi, number_velocity = self.molecular_diffusion.diffusion_only_flux(
+                    flux_xi, primitives, axis)
+            rhs_conservatives_xi = rhs_conservatives_xi.at[self.ids_volume_fraction[0]].add(
+                self.molecular_diffusion.number_source(primitives, number_velocity, axis))
+
         # WEIGHT FLUXES
         if levelset_model:
             flux_xi = weight_cell_face_flux_xi(
@@ -594,15 +640,20 @@ class SpaceSolver:
 
 
         # SUM RIGHT HAND SIDE
-        if any((is_convective_flux, is_viscous_flux, is_heat_flux)):
-            rhs_conservatives_xi += one_cell_size_xi * (
-                flux_xi[self.flux_slices[axis][1]] - flux_xi[self.flux_slices[axis][0]])
+        if any((is_convective_flux, is_viscous_flux, is_heat_flux, self.is_molecular_diffusion)):
+            right_face, left_face = self.flux_slices[axis]
+            flux_difference = flux_xi[left_face] - flux_xi[right_face]
+            if frozen_eos is not None:
+                # The cell is to the right of its left face and to the left of its right face.
+                energy_difference = energy_flux_for_right_cell[left_face] - flux_xi[self.ids_energy][right_face]
+                flux_difference = flux_difference.at[self.ids_energy].set(energy_difference)
+            rhs_conservatives_xi += one_cell_size_xi * flux_difference
 
 
         # DIFFUSE INTERFACE MODEL
         # DIVERGENCE CONTRIBUTION VOLUME FRACTION
         if is_convective_flux \
-            and self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+            and self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER") and not self.is_molecular_diffusion:
             # TODO deniz: add Kapila term
             rhs_volume_fraction_contribution = \
                 self.diffuse_interface_handler.compute_volume_fraction_source_term(
@@ -615,7 +666,7 @@ class SpaceSolver:
         # SURFACE TENSION TERM
         # TODO 4EQM
         if is_convective_flux and is_surface_tension \
-            and self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+            and self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             rhs_momentum_contribution, rhs_energy_contribution = \
                 self.diffuse_interface_handler.compute_surface_tension_source_term_xi(
                     u_hat_xi, alpha_hat_xi, primitives[self.ids_volume_fraction],
@@ -667,7 +718,9 @@ class SpaceSolver:
             positivity_count_thinc_xi,
             positivity_count_flux_xi,
             positivity_count_acdi_xi,
-            None)
+            None, jnp.concatenate((flux_diagnostics_xi, jnp.asarray([
+                positivity_count_interpolation_xi if positivity_count_interpolation_xi is not None else 0],
+                dtype=self.dtype))), flux_masks_xi)
 
         discretization_counter_xi = DiscretizationCounter(count_acdi_xi, None)
 

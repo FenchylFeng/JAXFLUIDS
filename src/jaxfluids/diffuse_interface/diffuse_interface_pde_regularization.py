@@ -95,7 +95,7 @@ class DiffuseInterfacePDERegularizationComputer:
         ids_volume_fraction = self.equation_information.ids_volume_fraction
         slice_p, slice_pp = self.slices_LR[axis]
 
-        if equation_type == "DIFFUSE-INTERFACE-5EQM":
+        if equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             volume_fraction = conservatives[ids_volume_fraction]
     
         # INTERFACE FLUX
@@ -260,7 +260,7 @@ class DiffuseInterfacePDERegularizationComputer:
                 momentum_regularization_flux[2],
                 energy_regularization_flux,
                 ], axis=0)
-        elif equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             regularization_flux = jnp.stack([
                 mass_regularization_flux[0],
                 -mass_regularization_flux[1],
@@ -503,7 +503,7 @@ class DiffuseInterfacePDERegularizationComputer:
                     p=primitives[ids_energy], T=temperature)
                 phasic_densities_cf = self.reconstruction_stencil_conservatives.reconstruct_xi(
                     phasic_densities, axis)
-            elif equation_type == "DIFFUSE-INTERFACE-5EQM":
+            elif equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
                 rhoalpha_cf = self.reconstruction_stencil_conservatives.reconstruct_xi(
                     primitives[s_mass], axis)
                 alpha_cf = self.reconstruction_stencil_conservatives.reconstruct_xi(
@@ -554,7 +554,7 @@ class DiffuseInterfacePDERegularizationComputer:
             phasic_volume_specific_enthalpy = self.material_manager.get_phasic_volume_specific_enthalpy(
                 primitives[ids_energy], rho_k=phasic_densities)
 
-        elif equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             phasic_volume_specific_enthalpy = self.material_manager.get_phasic_volume_specific_enthalpy(
                 primitives[ids_energy])
 

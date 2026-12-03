@@ -61,7 +61,10 @@ def read_positivity_setup(
         limit_velocity,
         is_thinc_interpolation_limiter,
         is_volume_fraction_limiter,
-        is_acdi_flux_limiter
+        is_acdi_flux_limiter,
+        get_setup_value(positivity_dict, "save_flux_masks",
+                        get_path_to_key(path_positivity, "save_flux_masks"), bool,
+                        is_optional=True, default_value=False)
     )
 
     return positivity_setup

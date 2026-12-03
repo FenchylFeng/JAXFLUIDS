@@ -15,6 +15,7 @@ from jaxfluids.data_types.buffers import (
 )
 from jaxfluids.data_types.ml_buffers import MachineLearningSetup, combine_callables_and_params, CallablesSetup, ParametersSetup
 from jaxfluids.data_types.information import (
+    PositivityStateInformation,
     LevelsetResidualInformation,
     StepInformation,
     WallClockTimes
@@ -750,6 +751,11 @@ class SimulationManager:
         solid_energy = solid_fields.energy
 
         # NOTE CREATE INTEGRATION BUFFERS
+        energy_id = self.equation_information.ids_energy
+        frozen_eos = None
+        if self.space_solver.is_double_flux:
+            frozen_eos = self.material_manager.get_ideal_gas_energy_coefficient(
+                primitives[self.equation_information.s_mass])
         integration_buffers = get_integration_buffers(
             conservatives,
             levelset,
@@ -809,7 +815,8 @@ class SimulationManager:
                 interface_cells,
                 forcing_buffers,
                 ml_setup,
-                is_feed_forward
+                is_feed_forward,
+                frozen_eos=frozen_eos,
             )
 
             # CALLBACK RHS BUFFERS
@@ -941,7 +948,12 @@ class SimulationManager:
             else:
 
                 primitives = self.equation_manager.get_primitives_from_conservatives(
-                    conservatives)
+                    conservatives, frozen_eos=frozen_eos)
+                if frozen_eos is not None:
+                    # Callbacks and halos use the physical EOS. Keep the integrated
+                    # energy in integration_buffers for the next RK combination.
+                    physical_state = self.equation_manager.get_conservatives_from_primitives(primitives)
+                    conservatives = conservatives.at[energy_id].set(physical_state[energy_id])
                 levelset_positivity_fluid_info = None
                 info_prime_extension = None
                 levelset_positivity_solid_info = None
@@ -1005,16 +1017,20 @@ class SimulationManager:
                 levelset_residuals_info_list.append(levelset_residuals_info)
 
             # POSITIVITY STATE INFO
-            condition = all((is_positivity_logging, not is_feed_forward,
-                             is_logging_stage))
+            condition = (is_feed_forward or all((is_positivity_logging, is_logging_stage)))
             if condition:
-                positivity_state_info = get_positvity_state_info(
-                    primitives, temperature,
-                    positivity_counter, discretization_counter, 
-                    volume_fraction, levelset_positivity_fluid_info,
-                    levelset_positivity_solid_info,
-                    self.material_manager, self.equation_information,
-                    self.domain_information)
+                if is_feed_forward:
+                    # Keep only lightweight RHS diagnostics in differentiable
+                    # rollouts; no extra EOS evaluation or full-field tape.
+                    positivity_state_info = PositivityStateInformation(positivity_counter=positivity_counter)
+                else:
+                    positivity_state_info = get_positvity_state_info(
+                        primitives, temperature,
+                        positivity_counter, discretization_counter,
+                        volume_fraction, levelset_positivity_fluid_info,
+                        levelset_positivity_solid_info,
+                        self.material_manager, self.equation_information,
+                        self.domain_information)
                 positivity_state_info_list.append(positivity_state_info)
 
 
@@ -1034,9 +1050,14 @@ class SimulationManager:
 
 
             # NOTE CREATE INTEGRATION FOR NEXT STAGE            
-            if stage < self.time_integrator.no_stages - 1:
+            if stage < self.time_integrator.no_stages - 1 and (frozen_eos is None or self.callbacks):
+                next_stage_conservatives = conservatives
+                if frozen_eos is not None:
+                    # Carry any state changes made by on_stage_end back into the frozen EOS.
+                    frozen_state = self.equation_manager.get_conservatives_from_primitives(primitives, frozen_eos)
+                    next_stage_conservatives = conservatives.at[energy_id].set(frozen_state[energy_id])
                 integration_buffers = get_integration_buffers(
-                    conservatives,
+                    next_stage_conservatives,
                     levelset,
                     volume_fraction,
                     solid_velocity,

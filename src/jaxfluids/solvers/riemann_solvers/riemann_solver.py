@@ -92,7 +92,7 @@ class RiemannSolver(ABC):
                 conservatives_L, conservatives_R,
                 axis, **kwargs)
 
-        elif self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+        elif self.equation_type in ("DIFFUSE-INTERFACE-5EQM", "DIFFUSE-INTERFACE-THORNBER"):
             return self._solve_riemann_problem_xi_diffuse_five_equation(
                 primitives_L, primitives_R,
                 conservatives_L, conservatives_R,
@@ -100,6 +100,11 @@ class RiemannSolver(ABC):
 
         else:
             raise NotImplementedError
+
+    def _frozen_energy_shift_4eqm(self, primitives: Array, frozen_eos: Array) -> Array:
+        """Energy shift for each receiving cell at fixed pressure and velocity."""
+        beta = self.material_manager.get_ideal_gas_energy_coefficient(primitives[self.s_mass])
+        return primitives[self.ids_energy] * (frozen_eos - beta)
 
     @abstractmethod
     def _solve_riemann_problem_xi_single_phase(

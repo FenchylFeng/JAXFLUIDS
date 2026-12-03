@@ -36,6 +36,7 @@ class DiffuseFiveEquationMixture(Mixture):
             self.materials[fluid] = DICT_MATERIAL[material_type](unit_handler, material_setup)
 
         self.gamma      = jnp.array([material.gamma for material in self.materials.values()])
+        self.R          = jnp.array([material.R for material in self.materials.values()])
         self.one_gamma_ = jnp.array([1.0 / (material.gamma - 1.0) for material in self.materials.values()])
         self.pb         = jnp.array([material.pb for material in self.materials.values()])
         self.gamma_pb_  = jnp.array([material.gamma * material.pb / (material.gamma - 1.0) for material in self.materials.values()])
@@ -75,6 +76,19 @@ class DiffuseFiveEquationMixture(Mixture):
 
     def get_mass_fractions(self, alpha_rho_i: Array) -> Array:
         return alpha_rho_i / jnp.sum(alpha_rho_i, axis=0, keepdims=True)
+
+    def compute_mixture_specific_gas_constant(self, Y_i: Array) -> Array:
+        """Computes the mixture specific gas constant.
+
+        The phase gas constants are mixed with mass fractions because ``R`` is
+        a mass-specific material property.
+
+        :param Y_i: Mass fractions of all phases.
+        :type Y_i: Array
+        :return: Mixture specific gas constant.
+        :rtype: Array
+        """
+        return sum(Y_i[ii] * self.R[ii] for ii in range(self.number_fluids))
 
     def get_phasic_density(
             self,
@@ -147,20 +161,28 @@ class DiffuseFiveEquationMixture(Mixture):
 
         return ( gamma - 1 ) * e * rho - gamma * pb
 
-    def get_temperature(self, p: Array, rho: Array, alpha_i: Array) -> Array:
+    def get_temperature(self, p: Array, rho: Array, Y_i: Array) -> Array:
         """Computes temperature from pressure and density.
-        T = T(p, rho)
+
+        A single equilibrium temperature is reconstructed from the phasic
+        stiffened-gas relations. For ideal gases this reduces to
+
+        T = p / (rho * sum(Y_i * R_i)).
 
         :param p: Pressure buffer
         :type p: Array
         :param rho: Density buffer
         :type rho: Array
+        :param Y_i: Mass fractions of all phases
+        :type Y_i: Array
         :return: Temperature buffer
         :rtype: Array
         """
-        gamma, pb = self.compute_mixture_EOS_params(alpha_i)
-        R = 1 # TODO
-        return ( p + pb ) / ( rho * R ) 
+        inverse_temperature = rho * sum(
+            Y_i[ii] * self.R[ii] / (p + self.pb[ii])
+            for ii in range(self.number_fluids)
+        )
+        return 1.0 / inverse_temperature
     
     def get_specific_energy(self, p: Array, rho: Array, alpha_i: Array) -> Array:
         """Computes specific internal energy

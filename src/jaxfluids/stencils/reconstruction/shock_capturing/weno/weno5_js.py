@@ -35,27 +35,22 @@ class WENO5JS(WENO5Base):
         u_ipp = buffer[s1_[4]]
 
         beta_0, beta_1, beta_2 = self.smoothness(u_imm, u_im, u_i, u_ip, u_ipp)
-
-        one_beta_0_sq = 1.0 / (beta_0 * beta_0 + self.eps)
-        one_beta_1_sq = 1.0 / (beta_1 * beta_1 + self.eps)
-        one_beta_2_sq = 1.0 / (beta_2 * beta_2 + self.eps)
-
-        # one_beta_0_sq = 1.0 / ((beta_0 + self.eps) * (beta_0 + self.eps))
-        # one_beta_1_sq = 1.0 / ((beta_1 + self.eps) * (beta_1 + self.eps))
-        # one_beta_2_sq = 1.0 / ((beta_2 + self.eps) * (beta_2 + self.eps))
-
-        alpha_0 = self._dr[0] * one_beta_0_sq
-        alpha_1 = self._dr[1] * one_beta_1_sq
-        alpha_2 = self._dr[2] * one_beta_2_sq
-
+        shifted_beta_0 = beta_0 + self.eps
+        shifted_beta_1 = beta_1 + self.eps
+        shifted_beta_2 = beta_2 + self.eps
+        # Scale all JS weights by the same factor before squaring. This
+        # avoids underflow of (beta + eps)**2 on flat single-precision stencils.
+        smallest = jnp.minimum(shifted_beta_0, jnp.minimum(shifted_beta_1, shifted_beta_2))
+        inverse_scale = jax.lax.stop_gradient(1.0 / smallest)
+        alpha_0 = self._dr[0] * jnp.square(1.0 / (shifted_beta_0 * inverse_scale))
+        alpha_1 = self._dr[1] * jnp.square(1.0 / (shifted_beta_1 * inverse_scale))
+        alpha_2 = self._dr[2] * jnp.square(1.0 / (shifted_beta_2 * inverse_scale))
         one_alpha = 1.0 / (alpha_0 + alpha_1 + alpha_2)
-
-        omega_0 = alpha_0 * one_alpha 
-        omega_1 = alpha_1 * one_alpha 
-        omega_2 = alpha_2 * one_alpha 
-
+        omega_0 = alpha_0 * one_alpha
+        omega_1 = alpha_1 * one_alpha
+        omega_2 = alpha_2 * one_alpha
         p_0, p_1, p_2 = self.polynomials(u_imm, u_im, u_i, u_ip, u_ipp)
-        cell_state_xi_j = omega_0 * p_0 + omega_1 * p_1 + omega_2 * p_2
+        cell_state_xi_j = omega_0*p_0 + omega_1*p_1 + omega_2*p_2
 
         if self.debug:
             omega = jnp.stack([omega_0, omega_1, omega_2], axis=-1)

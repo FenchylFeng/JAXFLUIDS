@@ -1,5 +1,5 @@
 TUPLE_DIFFUSE_INTERFACE_MODELS = (
-    "4EQM", "5EQM"
+    "4EQM", "5EQM", "Thornber"
 )
 
 TUPLE_THINC_TYPES = (

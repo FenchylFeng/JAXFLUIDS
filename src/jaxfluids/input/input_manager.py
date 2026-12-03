@@ -17,6 +17,7 @@ from jaxfluids.input.case_setup.case_setup_reader import CaseSetupReader
 from jaxfluids.input.numerical_setup.numerical_setup_reader import NumericalSetupReader
 from jaxfluids.levelset.fluid_solid.solid_properties_manager import SolidPropertiesManager
 from jaxfluids.materials.material_manager import MaterialManager
+from jaxfluids.materials.single_materials.ideal_gas import IdealGas
 from jaxfluids.unit_handler import UnitHandler
 from jaxfluids.solvers.convective_fluxes import HighOrderGodunov, FluxSplittingScheme
 
@@ -114,6 +115,12 @@ class InputManager:
         self.sanity_check()
 
     def sanity_check(self) -> None:
+
+        godunov = self.numerical_setup.conservatives.convective_fluxes.godunov
+        if godunov and godunov.is_double_flux:
+            materials = self.material_manager.diffuse_4eqm_mixture.materials.values()
+            if len(materials) != 2 or any(type(material) is not IdealGas for material in materials):
+                raise ValueError("godunov.is_double_flux requires two IdealGas materials")
 
         # MESH-STRETCHING
         convective_solver = self.numerical_setup.conservatives.convective_fluxes.convective_solver

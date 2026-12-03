@@ -125,7 +125,7 @@ class CaseSetupReader(SetupReader):
             primes_tuple = tuple([p for p in TUPLE_PRIMES if p != "rho"])
             if diffuse_interface_model == "4EQM":
                 primes_tuple = alpharho_tuple + primes_tuple
-            elif diffuse_interface_model == "5EQM":
+            elif diffuse_interface_model in ("5EQM", "Thornber"):
                 primes_tuple = alpharho_tuple + primes_tuple + alpha_tuple
             else:
                 raise NotImplementedError
