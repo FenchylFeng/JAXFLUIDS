@@ -1,5 +1,5 @@
 TUPLE_FLUX_SPLITTING = (
-    "ROE", "CLLF", "LLF", "CLF"
+    "ROE", "CLLF", "LLF", "CLF", "GLF"
 )
 
 TUPLE_FROZEN_STATE = (

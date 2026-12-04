@@ -10,6 +10,7 @@ from jaxfluids.data_types.numerical_setup import NumericalSetup
 
 from jaxfluids.config import precision
 from jaxfluids.solvers.convective_fluxes.artificial_viscosity import ArtificialViscosity
+from jaxfluids.solvers.convective_fluxes.flux_splitting_scheme import global_lf_speed_4eqm
 from jaxfluids.solvers.riemann_solvers.LaxFriedrichs import LaxFriedrichs
 from jaxfluids.materials import DICT_MATERIAL
 from jaxfluids.diffuse_interface.molecular_diffusion import FickDiffusion, MolecularDiffusion
@@ -105,6 +106,8 @@ def compute_time_step_size(
 
         abs_velocity = 0.0
         godunov = numerical_setup.conservatives.convective_fluxes.godunov
+        splitting = numerical_setup.conservatives.convective_fluxes.flux_splitting
+        is_global_lf_split = splitting is not None and splitting.flux_splitting == "GLF"
         # Cover the additional smooth LLF wave speed in the cell CFL bound.
         velocity_factor = 1.0
         smooth_factor = 1.0
@@ -126,18 +129,25 @@ def compute_time_step_size(
         advective_rate = abs_velocity / min_cell_size
         if (active_physics_setup.is_convective_flux
                 and equation_type == "DIFFUSE-INTERFACE-4EQM"
-                and godunov is not None and godunov.riemann_solver is LaxFriedrichs):
+                and (is_global_lf_split
+                     or (godunov is not None and godunov.riemann_solver is LaxFriedrichs))):
             # Estimate the face wave speeds from the cells and axial halos.
             advective_rate = 0.0
             for axis, min_dx in zip(active_axes_indices, domain_information.smallest_cell_sizes):
                 slices = [nhx, nhy, nhz]
-                slices[axis] = slice(None)
+                slices[axis] = (slice(domain_information.nh_conservatives - 1,
+                                      1 - domain_information.nh_conservatives or None)
+                                if is_global_lf_split else slice(None))
                 states = primitives[(..., *slices)]
-                velocity = states[equation_information.ids_velocity[axis]]
-                sound_speed = material_manager.get_speed_of_sound(states)
-                max_speed = jnp.max(jnp.abs(velocity) + sound_speed)
-                if domain_information.is_parallel:
-                    max_speed = jax.lax.pmax(max_speed, axis_name="i")
+                if is_global_lf_split:
+                    max_speed = global_lf_speed_4eqm(
+                        states, axis, material_manager, equation_information, domain_information.is_parallel)
+                else:
+                    velocity = states[equation_information.ids_velocity[axis]]
+                    sound_speed = material_manager.get_speed_of_sound(states)
+                    max_speed = jnp.max(jnp.abs(velocity) + sound_speed)
+                    if domain_information.is_parallel:
+                        max_speed = jax.lax.pmax(max_speed, axis_name="i")
                 advective_rate += max_speed / min_dx
             dt = 1.0 / (advective_rate + EPS)
 

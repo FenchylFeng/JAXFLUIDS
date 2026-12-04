@@ -116,7 +116,19 @@ class InputManager:
 
     def sanity_check(self) -> None:
 
-        godunov = self.numerical_setup.conservatives.convective_fluxes.godunov
+        convective_fluxes = self.numerical_setup.conservatives.convective_fluxes
+        godunov = convective_fluxes.godunov
+        splitting = convective_fluxes.flux_splitting
+        if splitting and splitting.flux_splitting == "GLF":
+            if self.equation_information.equation_type != "DIFFUSE-INTERFACE-4EQM":
+                raise ValueError("GLF flux splitting requires 4EQM")
+            materials = self.material_manager.diffuse_4eqm_mixture.materials.values()
+            if len(materials) != 2 or any(type(material) is not IdealGas for material in materials):
+                raise ValueError("4EQM GLF flux splitting requires two IdealGas materials")
+            if splitting.frozen_state != "ARITHMETIC" or splitting.split_reconstruction is not None:
+                raise ValueError("4EQM GLF requires ARITHMETIC and a single reconstruction stencil")
+            if self.numerical_setup.active_physics.is_surface_tension:
+                raise ValueError("4EQM GLF does not support surface tension")
         if godunov and godunov.is_double_flux:
             materials = self.material_manager.diffuse_4eqm_mixture.materials.values()
             if len(materials) != 2 or any(type(material) is not IdealGas for material in materials):
