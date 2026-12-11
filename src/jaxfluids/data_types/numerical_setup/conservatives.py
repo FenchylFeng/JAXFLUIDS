@@ -50,6 +50,7 @@ class FluxSplittingSetup(NamedTuple):
     reconstruction_stencil: Union[str, SpatialReconstruction]
     split_reconstruction: SplitReconstructionSetup
     frozen_state: str
+    is_double_flux: bool = False
 
 class ALDMSetup(NamedTuple):
     smoothness_measure: str = "TV"
@@ -69,6 +70,11 @@ class ConvectiveFluxesSetup(NamedTuple):
     flux_splitting: FluxSplittingSetup = None
     aldm: ALDMSetup = None
     central: CentralSchemeSetup = None
+
+    @property
+    def is_double_flux(self) -> bool:
+        return any(setup is not None and setup.is_double_flux
+                   for setup in (self.godunov, self.flux_splitting))
 
 class DissipativeFluxesSetup(NamedTuple):
     reconstruction_stencil: SpatialReconstruction

@@ -262,7 +262,10 @@ def read_flux_splitting(convective_fluxes_dict: Dict) -> FluxSplittingSetup:
         flux_splitting,
         spatial_reconstruction,
         split_reconstruction_setup,
-        frozen_state
+        frozen_state,
+        is_double_flux=get_setup_value(
+            flux_splitting_dict, "is_double_flux", get_path_to_key(path_flux_splitting, "is_double_flux"),
+            bool, is_optional=True, default_value=False),
     )
 
     return flux_splitting_setup, required_halos
@@ -368,6 +371,10 @@ def read_convective_fluxes(
         godunov_dict = convective_fluxes_dict.get("godunov")
         if isinstance(godunov_dict, dict) and godunov_dict.get("is_double_flux"):
             raise ValueError("godunov.is_double_flux requires convective_solver=GODUNOV")
+    if convective_solver_str != "FLUX-SPLITTING":
+        splitting_dict = convective_fluxes_dict.get("flux_splitting")
+        if isinstance(splitting_dict, dict) and splitting_dict.get("is_double_flux"):
+            raise ValueError("flux_splitting.is_double_flux requires convective_solver=FLUX-SPLITTING")
 
     godunov_setup = flux_splitting_setup = aldm_setup = None
     central_scheme_setup = None

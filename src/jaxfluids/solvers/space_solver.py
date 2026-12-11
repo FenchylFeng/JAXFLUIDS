@@ -60,7 +60,7 @@ class SpaceSolver:
         self.eps = precision.get_eps()
 
         convective_fluxes_setup = numerical_setup.conservatives.convective_fluxes
-        self.is_double_flux = getattr(convective_fluxes_setup.godunov, "is_double_flux", False)
+        self.is_double_flux = convective_fluxes_setup.is_double_flux
         positivity_setup = numerical_setup.conservatives.positivity
         diffuse_interface_setup = numerical_setup.diffuse_interface
 

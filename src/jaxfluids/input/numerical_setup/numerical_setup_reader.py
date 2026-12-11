@@ -105,7 +105,7 @@ class NumericalSetupReader(SetupReader):
                 raise ValueError("Thornber molecular_diffusion requires adaptive CFL timesteps")
             if numerical_setup.active_physics.is_geometric_source:
                 raise ValueError("Thornber molecular_diffusion currently supports Cartesian geometry only")
-        if godunov and godunov.is_double_flux:
+        if numerical_setup.conservatives.convective_fluxes.is_double_flux:
             self.check_double_flux(numerical_setup)
 
         if levelset_model:
@@ -159,29 +159,37 @@ class NumericalSetupReader(SetupReader):
         conservatives = numerical_setup.conservatives
         diffuse = numerical_setup.diffuse_interface
         godunov = conservatives.convective_fluxes.godunov
-        supported_speeds = tuple(DICT_SIGNAL_SPEEDS[name] for name in ("ARITHMETIC", "RUSANOV", "DAVIS", "EINFELDT"))
-        supported_solvers = tuple(DICT_RIEMANN_SOLVER[name] for name in
-                                  ("HLLC", "HLL", "RUSANOV", "AUSMP", "LAX-FRIEDRICHS"))
-        is_lax_friedrichs = godunov.riemann_solver is DICT_RIEMANN_SOLVER["LAX-FRIEDRICHS"]
+        splitting = conservatives.convective_fluxes.flux_splitting
+        flux_setup = godunov if godunov is not None else splitting
+        option = "godunov.is_double_flux" if godunov is not None else "flux_splitting.is_double_flux"
         required = {
             "diffuse_interface.model=4EQM": diffuse.model == "4EQM",
             "reconstruction_stencil=WENO5-JS": (
-                godunov.reconstruction_stencil is DICT_SPATIAL_RECONSTRUCTION["WENO5-JS"]),
-            "reconstruction_variable=PRIMITIVE or CHAR-PRIMITIVE with LAX-FRIEDRICHS": (
-                godunov.reconstruction_variable == "PRIMITIVE"
-                or (is_lax_friedrichs and godunov.reconstruction_variable == "CHAR-PRIMITIVE")),
-            "riemann_solver in HLLC, HLL, RUSANOV, AUSMP, LAX-FRIEDRICHS": (
-                godunov.riemann_solver in supported_solvers),
-            "signal_speed in ARITHMETIC, RUSANOV, DAVIS, EINFELDT": godunov.signal_speed in supported_speeds,
+                flux_setup.reconstruction_stencil is DICT_SPATIAL_RECONSTRUCTION["WENO5-JS"]),
             "time_integration.integrator=RK3": (
                 conservatives.time_integration.integrator is DICT_TIME_INTEGRATION["RK3"]),
             "positivity.flux_limiter=NASA or omitted": (
                 conservatives.positivity.flux_limiter in (None, False, "NASA")),
             "active_physics.is_convective_flux=true": numerical_setup.active_physics.is_convective_flux,
         }
+        if godunov is not None:
+            supported_speeds = tuple(DICT_SIGNAL_SPEEDS[name] for name in ("ARITHMETIC", "RUSANOV", "DAVIS", "EINFELDT"))
+            supported_solvers = tuple(DICT_RIEMANN_SOLVER[name] for name in
+                                      ("HLLC", "HLL", "RUSANOV", "AUSMP", "LAX-FRIEDRICHS"))
+            is_lax_friedrichs = godunov.riemann_solver is DICT_RIEMANN_SOLVER["LAX-FRIEDRICHS"]
+            required.update({
+                "reconstruction_variable=PRIMITIVE or CHAR-PRIMITIVE with LAX-FRIEDRICHS": (
+                    godunov.reconstruction_variable == "PRIMITIVE"
+                    or (is_lax_friedrichs and godunov.reconstruction_variable == "CHAR-PRIMITIVE")),
+                "riemann_solver in HLLC, HLL, RUSANOV, AUSMP, LAX-FRIEDRICHS": (
+                    godunov.riemann_solver in supported_solvers),
+                "signal_speed in ARITHMETIC, RUSANOV, DAVIS, EINFELDT": godunov.signal_speed in supported_speeds,
+            })
+        else:
+            required["flux_splitting=GLF"] = splitting.flux_splitting == "GLF"
         for setting, matches in required.items():
             if not matches:
-                raise ValueError(f"godunov.is_double_flux requires {setting}")
+                raise ValueError(f"{option} requires {setting}")
 
         physics = numerical_setup.active_physics
         incompatible = {
@@ -200,5 +208,5 @@ class NumericalSetupReader(SetupReader):
                              for name, enabled in numerical_setup.active_forcings._asdict().items()})
         for setting, enabled in incompatible.items():
             if enabled:
-                raise ValueError(f"godunov.is_double_flux is incompatible with {setting}")
+                raise ValueError(f"{option} is incompatible with {setting}")
             

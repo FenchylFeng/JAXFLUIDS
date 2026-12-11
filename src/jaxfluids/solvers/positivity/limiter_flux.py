@@ -72,8 +72,7 @@ class PositivityLimiterFlux:
             reconstruction_variable="PRIMITIVE",
             frozen_state=None,
             catum_setup=None,
-            is_double_flux=getattr(numerical_setup.conservatives.convective_fluxes.godunov,
-                                   "is_double_flux", False),
+            is_double_flux=numerical_setup.conservatives.convective_fluxes.is_double_flux,
         )
         _convective_fluxes_setup = ConvectiveFluxesSetup(
             convective_solver=HighOrderGodunov,
