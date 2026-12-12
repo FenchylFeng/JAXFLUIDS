@@ -33,7 +33,7 @@ def make_flux_splitting_stencil(
 
 def global_lf_speed_4eqm(
         primitives, axis, material_manager, equation_information,
-        domain_information, stencil_size,
+        domain_information, stencil_size, is_double_flux=False,
     ):
     """Largest axial eigenvalue magnitude over the union of face stencils."""
     # Each face window starts half a stencil before the face. Scan their
@@ -46,9 +46,15 @@ def global_lf_speed_4eqm(
     states = primitives[(..., *slices)]
 
     partials = states[equation_information.s_mass]
-    beta = material_manager.get_ideal_gas_energy_coefficient(partials)
+    if is_double_flux:
+        # A receiving cell's frozen gamma can exceed the physical gamma at
+        # a stencil point. The maximum pure-species gamma bounds both.
+        gamma = jnp.max(material_manager.diffuse_4eqm_mixture.gamma_vec)
+    else:
+        beta = material_manager.get_ideal_gas_energy_coefficient(partials)
+        gamma = 1.0 + 1.0 / beta
     pressure = states[equation_information.ids_energy]
-    sound = jnp.sqrt((1.0 + 1.0 / beta) * pressure / jnp.sum(partials, axis=0))
+    sound = jnp.sqrt(gamma * pressure / jnp.sum(partials, axis=0))
     speed = jnp.max(jnp.abs(states[equation_information.ids_velocity[axis]]) + sound)
     return jax.lax.pmax(speed, axis_name="i") if domain_information.is_parallel else speed
 
@@ -155,7 +161,8 @@ class FluxSplittingScheme(ConvectiveFluxSolver):
         info = self.equation_information
         speed = global_lf_speed_4eqm(
             primitives, axis, self.material_manager, info,
-            self.domain_information, self.reconstruction_stencil._stencil_size)
+            self.domain_information, self.reconstruction_stencil._stencil_size,
+            is_double_flux=frozen_eos is not None)
         active = self.domain_information.active_axes_indices
         if self.glf_tile_cells > 0 and len(active) == 2 and not any(self.domain_information.is_mesh_stretching):
             transverse, = (i + 1 for i in active if i != axis)

@@ -68,8 +68,7 @@ class PositivityLimiterFlux:
         
         splitting = convective_setup.flux_splitting
         self.glf_stencil_size = None
-        if (splitting is not None and splitting.flux_splitting == "GLF"
-                and not convective_setup.is_double_flux):
+        if splitting is not None and splitting.flux_splitting == "GLF":
             stencil = make_flux_splitting_stencil(
                 splitting.reconstruction_stencil, domain_information)
             self.glf_stencil_size = stencil._stencil_size
@@ -167,18 +166,21 @@ class PositivityLimiterFlux:
     def _compute_fallback_flux(
             self, primitives: Array, conservatives: Array, axis: int,
             curvature: Array | None, ml_setup: MachineLearningSetup | None,
-            frozen_eos: Array | None,
+            frozen_eos: Array | None, glf_speed: Array | None = None,
         ) -> Tuple[Array, Array | None, Array | None]:
         if self.glf_stencil_size is not None:
             # Use the high-order stencil to bound the wave speed and the
             # two cells adjacent to the face for the first-order states.
-            speed = global_lf_speed_4eqm(
-                primitives, axis, self.material_manager, self.equation_information,
-                self.domain_information, self.glf_stencil_size)
+            if glf_speed is None:
+                glf_speed = global_lf_speed_4eqm(
+                    primitives, axis, self.material_manager, self.equation_information,
+                    self.domain_information, self.glf_stencil_size,
+                    is_double_flux=frozen_eos is not None)
             right, left = self.cons_positivity_slices[axis]
+            face_eos = None if frozen_eos is None else jnp.stack((frozen_eos[left], frozen_eos[right]))
             return self.convective_flux_solver_positive.solve_riemann_problem_xi(
                 primitives[left], primitives[right], conservatives[left],
-                conservatives[right], axis, dissipation_speed=speed)
+                conservatives[right], axis, frozen_eos=face_eos, dissipation_speed=glf_speed)
 
         flux, velocity, alpha, *_ = self.convective_flux_solver_positive.compute_flux_xi(
             primitives, conservatives, axis,
@@ -238,6 +240,8 @@ class PositivityLimiterFlux:
         slice_minus = self.cons_positivity_slices[axis][0]  # i+1 -
         slice_plus = self.cons_positivity_slices[axis][1]   #  i  +
         is_double_flux = frozen_eos is not None
+        use_frozen_glf = is_double_flux and self.glf_stencil_size is not None
+        physical_conservatives = conservatives
         face_eos = (None, None)
         if is_double_flux:
             face_eos = (frozen_eos[slice_minus], frozen_eos[slice_plus])
@@ -247,10 +251,23 @@ class PositivityLimiterFlux:
         diagnostics = jnp.zeros(8, dtype=flux_xi_convective.dtype)
         masks = None
 
-        one_cell_sizes_halos = self.domain_information.get_device_one_cell_sizes_halos()
-        one_cell_sizes_halos_xi = one_cell_sizes_halos[axis]
-        one_sigma_xi = self.compute_partition(primitives, one_cell_sizes_halos, axis)
-        lambda_pos = physical_timestep_size * one_cell_sizes_halos_xi * one_sigma_xi
+        glf_speed = None
+        if use_frozen_glf:
+            speeds = {direction: global_lf_speed_4eqm(
+                primitives, direction, self.material_manager, self.equation_information,
+                self.domain_information, self.glf_stencil_size, is_double_flux=True)
+                for direction in self.active_axes_indices}
+            glf_speed = speeds[axis]
+            rate = sum(speeds[direction] / dx for direction, dx in
+                       zip(self.active_axes_indices, self.domain_information.smallest_cell_sizes))
+            # With weights proportional to a_n/dx_n, lambda_pos * a_n is
+            # the total stage CFL in every direction.
+            lambda_pos = physical_timestep_size * rate / glf_speed
+        else:
+            one_cell_sizes_halos = self.domain_information.get_device_one_cell_sizes_halos()
+            one_cell_sizes_halos_xi = one_cell_sizes_halos[axis]
+            one_sigma_xi = self.compute_partition(primitives, one_cell_sizes_halos, axis)
+            lambda_pos = physical_timestep_size * one_cell_sizes_halos_xi * one_sigma_xi
 
         if self.equation_information.is_compute_temperature:
             temperature_cf = self.central_second_order_reconstruction_stencil.reconstruct_xi(temperature, axis)
@@ -301,8 +318,10 @@ class PositivityLimiterFlux:
         # NASA   - POSITIVITY FIX ACCORDING TO WONG ET AL. 2021 - BINARY SWITCH BETWEEN HIGH-ORDER AND POSITIVE FLUX
         if self.positivity_flux_limiter in ["SIMPLE", "NASA", "NASA-SMOOTH"]:
             # Evaluate first-order positivity preserving flux
+            # LaxFriedrichs applies the energy shifts to physical states.
+            fallback_conservatives = physical_conservatives if use_frozen_glf else conservatives
             flux_xi_convective_pos, u_hat_xi_pos, alpha_hat_xi_pos = self._compute_fallback_flux(
-                primitives, conservatives, axis, curvature, ml_setup, frozen_eos)
+                primitives, fallback_conservatives, axis, curvature, ml_setup, frozen_eos, glf_speed)
 
             if self.equation_type == "TWO-PHASE-LS":
                 # NOTE Volume fraction & apertures are stacked 
@@ -674,7 +693,7 @@ class PositivityLimiterFlux:
 
         # TODO check what happens if mesh_stretching is false in a given
         # direction, but CELLSIZE or WAVESPEED are chosen
-        if self.is_mesh_stretching[axis]:
+        if self.is_mesh_stretching[axis] and jnp.ndim(lambda_pos) > 0:
             if self.partition_type == "UNIFORM":
                 lambda_pos_minus = lambda_pos[mesh_slice_minus]
                 lambda_pos_plus = lambda_pos[mesh_slice_plus]

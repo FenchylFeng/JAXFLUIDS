@@ -140,7 +140,8 @@ def compute_time_step_size(
                 if is_global_lf_split:
                     max_speed = global_lf_speed_4eqm(
                         primitives, axis, material_manager, equation_information,
-                        domain_information, stencil._stencil_size)
+                        domain_information, stencil._stencil_size,
+                        is_double_flux=splitting.is_double_flux)
                 else:
                     slices = [nhx, nhy, nhz]
                     slices[axis] = slice(None)
