@@ -20,14 +20,37 @@ if TYPE_CHECKING:
 Array = jax.Array
 
 
-def global_lf_speed_4eqm(states, axis, material_manager, equation_information, is_parallel):
-    """Largest axial eigenvalue magnitude for the ideal-gas 4EQM Euler flux."""
+def make_flux_splitting_stencil(
+        stencil_type: type[SpatialReconstruction],
+        domain_information: DomainInformation,
+    ) -> SpatialReconstruction:
+    return stencil_type(
+        nh=domain_information.nh_conservatives,
+        inactive_axes=domain_information.inactive_axes,
+        is_mesh_stretching=domain_information.is_mesh_stretching,
+        cell_sizes=domain_information.get_global_cell_sizes_halos())
+
+
+def global_lf_speed_4eqm(
+        primitives, axis, material_manager, equation_information,
+        domain_information, stencil_size,
+    ):
+    """Largest axial eigenvalue magnitude over the union of face stencils."""
+    # Each face window starts half a stencil before the face. Scan their
+    # contiguous union without materializing the overlapping windows.
+    nh = domain_information.nh_conservatives
+    left_width = stencil_size // 2
+    right_width = stencil_size - left_width
+    slices = list(domain_information.domain_slices_conservatives)
+    slices[axis] = slice(nh - left_width, right_width - nh or None)
+    states = primitives[(..., *slices)]
+
     partials = states[equation_information.s_mass]
     beta = material_manager.get_ideal_gas_energy_coefficient(partials)
     pressure = states[equation_information.ids_energy]
     sound = jnp.sqrt((1.0 + 1.0 / beta) * pressure / jnp.sum(partials, axis=0))
     speed = jnp.max(jnp.abs(states[equation_information.ids_velocity[axis]]) + sound)
-    return jax.lax.pmax(speed, axis_name="i") if is_parallel else speed
+    return jax.lax.pmax(speed, axis_name="i") if domain_information.is_parallel else speed
 
 
 class FluxSplittingScheme(ConvectiveFluxSolver):
@@ -56,12 +79,8 @@ class FluxSplittingScheme(ConvectiveFluxSolver):
 
         flux_splitting_setup: FluxSplittingSetup = convective_fluxes_setup.flux_splitting
 
-        reconstruction_stencil = flux_splitting_setup.reconstruction_stencil
-        reconstruction_stencil: SpatialReconstruction = reconstruction_stencil(
-            nh = domain_information.nh_conservatives, 
-            inactive_axes = domain_information.inactive_axes,
-            is_mesh_stretching = domain_information.is_mesh_stretching,
-            cell_sizes = domain_information.get_global_cell_sizes_halos())
+        reconstruction_stencil = make_flux_splitting_stencil(
+            flux_splitting_setup.reconstruction_stencil, domain_information)
 
         self.reconstruction_stencil = reconstruction_stencil
         self.reconstruction_stencil.set_slices_stencil()
@@ -135,8 +154,8 @@ class FluxSplittingScheme(ConvectiveFluxSolver):
         eig = self.eigendecomposition
         info = self.equation_information
         speed = global_lf_speed_4eqm(
-            primitives[eig.slice_domain_plus_one[axis]], axis,
-            self.material_manager, info, self.domain_information.is_parallel)
+            primitives, axis, self.material_manager, info,
+            self.domain_information, self.reconstruction_stencil._stencil_size)
         active = self.domain_information.active_axes_indices
         if self.glf_tile_cells > 0 and len(active) == 2 and not any(self.domain_information.is_mesh_stretching):
             transverse, = (i + 1 for i in active if i != axis)

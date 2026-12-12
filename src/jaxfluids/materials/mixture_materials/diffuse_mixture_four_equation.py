@@ -61,6 +61,7 @@ class DiffuseFourEquationMixture(Mixture):
         self.cv_vec = jnp.array(cv_vec).reshape(-1,1,1,1)
         self.R_vec = jnp.array([material.R for material in self.materials.values()]).reshape(-1,1,1,1)
         self.inverse_R = tuple(1.0 / material.R for material in self.materials.values())
+        self.is_ideal_gas_mixture = all(material.pb == 0.0 for material in self.materials.values())
 
         self.bulk_viscosity = jnp.array(bulk_viscosity)
         
@@ -87,6 +88,9 @@ class DiffuseFourEquationMixture(Mixture):
 
     def get_mass_fractions(self, alpha_rho_i: Array) -> Array:
         return alpha_rho_i / jnp.sum(alpha_rho_i, axis=0, keepdims=True)
+
+    def compute_mixture_specific_gas_constant(self, Y_i: Array) -> Array:
+        return jnp.sum(Y_i * self.R_vec, axis=0)
 
     def get_ideal_gas_energy_coefficient(self, partial_densities: Array) -> Array:
         """Return beta in rho*e = beta*p for an ideal-gas 4EQM mixture."""
@@ -154,6 +158,11 @@ class DiffuseFourEquationMixture(Mixture):
         :rtype: Array
         """
         density = jnp.sum(alpha_rho_i, axis=0)
+        if self.is_ideal_gas_mixture:
+            # The acoustic derivative is at fixed mass fractions and entropy.
+            # Wood's average uses a different thermal closure.
+            beta = self.get_ideal_gas_energy_coefficient(alpha_rho_i)
+            return jnp.sqrt((1.0 + 1.0 / beta) * p / density)
         mass_fractions = alpha_rho_i / density
         T = self.get_temperature_from_density_and_pressure(
             density, p, mass_fractions)
@@ -175,6 +184,8 @@ class DiffuseFourEquationMixture(Mixture):
         :rtype: Array
         """
         Q = self.get_density(alpha_rho_i) * e
+        if self.is_ideal_gas_mixture:
+            return Q / self.get_ideal_gas_energy_coefficient(alpha_rho_i)
         a2 = alpha_rho_i[0] * self.cv_vec[0] + alpha_rho_i[1] * self.cv_vec[1]
         a1 = alpha_rho_i[0] * self.cv_vec[0] * (self.pi_vec[1] + self.gamma_vec[0] * self.pi_vec[0] - (self.gamma_vec[0] - 1.0) * Q) \
             + alpha_rho_i[1] * self.cv_vec[1] * (self.pi_vec[0] + self.gamma_vec[1] * self.pi_vec[1] - (self.gamma_vec[1] - 1.0) * Q)
@@ -241,6 +252,8 @@ class DiffuseFourEquationMixture(Mixture):
         :rtype: Array
         """
         density = jnp.sum(alpha_rho_i, axis=0)
+        if self.is_ideal_gas_mixture:
+            return p * self.get_ideal_gas_energy_coefficient(alpha_rho_i) / density
         mass_fractions = alpha_rho_i / density
         T = self.get_temperature_from_density_and_pressure(density, p, mass_fractions)
         e_k = self.get_phasic_energy(p, T)

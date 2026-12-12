@@ -10,7 +10,8 @@ from jaxfluids.data_types.numerical_setup import NumericalSetup
 
 from jaxfluids.config import precision
 from jaxfluids.solvers.convective_fluxes.artificial_viscosity import ArtificialViscosity
-from jaxfluids.solvers.convective_fluxes.flux_splitting_scheme import global_lf_speed_4eqm
+from jaxfluids.solvers.convective_fluxes.flux_splitting_scheme import (
+    global_lf_speed_4eqm, make_flux_splitting_stencil)
 from jaxfluids.solvers.riemann_solvers.LaxFriedrichs import LaxFriedrichs
 from jaxfluids.materials import DICT_MATERIAL
 from jaxfluids.diffuse_interface.molecular_diffusion import FickDiffusion, MolecularDiffusion
@@ -131,18 +132,19 @@ def compute_time_step_size(
                 and equation_type == "DIFFUSE-INTERFACE-4EQM"
                 and (is_global_lf_split
                      or (godunov is not None and godunov.riemann_solver is LaxFriedrichs))):
-            # Estimate the face wave speeds from the cells and axial halos.
+            if is_global_lf_split:
+                stencil = make_flux_splitting_stencil(
+                    splitting.reconstruction_stencil, domain_information)
             advective_rate = 0.0
             for axis, min_dx in zip(active_axes_indices, domain_information.smallest_cell_sizes):
-                slices = [nhx, nhy, nhz]
-                slices[axis] = (slice(domain_information.nh_conservatives - 1,
-                                      1 - domain_information.nh_conservatives or None)
-                                if is_global_lf_split else slice(None))
-                states = primitives[(..., *slices)]
                 if is_global_lf_split:
                     max_speed = global_lf_speed_4eqm(
-                        states, axis, material_manager, equation_information, domain_information.is_parallel)
+                        primitives, axis, material_manager, equation_information,
+                        domain_information, stencil._stencil_size)
                 else:
+                    slices = [nhx, nhy, nhz]
+                    slices[axis] = slice(None)
+                    states = primitives[(..., *slices)]
                     velocity = states[equation_information.ids_velocity[axis]]
                     sound_speed = material_manager.get_speed_of_sound(states)
                     max_speed = jnp.max(jnp.abs(velocity) + sound_speed)

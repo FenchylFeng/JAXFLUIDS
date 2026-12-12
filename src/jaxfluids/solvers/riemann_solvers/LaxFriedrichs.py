@@ -55,19 +55,22 @@ class LaxFriedrichs(RiemannSolver):
             conservatives_R: Array,
             axis: int,
             frozen_eos: Array = None,
+            dissipation_speed: Array = None,
             **kwargs
         ) -> Tuple[Array, Array, None]:
-        """Use one Lax-Friedrichs dissipation speed for all faces in this direction."""
+        """Use a supplied global speed or estimate it from the adjacent states."""
         if self.is_surface_tension:
             raise NotImplementedError("4EQM Lax-Friedrichs does not support surface tension.")
 
         u_L = primitives_L[self.ids_velocity[axis]]
         u_R = primitives_R[self.ids_velocity[axis]]
-        c_L = self.material_manager.get_speed_of_sound(primitives_L)
-        c_R = self.material_manager.get_speed_of_sound(primitives_R)
-        alpha = jnp.max(jnp.maximum(jnp.abs(u_L) + c_L, jnp.abs(u_R) + c_R))
-        if self.is_parallel:
-            alpha = jax.lax.pmax(alpha, axis_name="i")
+        alpha = dissipation_speed
+        if alpha is None:
+            c_L = self.material_manager.get_speed_of_sound(primitives_L)
+            c_R = self.material_manager.get_speed_of_sound(primitives_R)
+            alpha = jnp.max(jnp.maximum(jnp.abs(u_L) + c_L, jnp.abs(u_R) + c_R))
+            if self.is_parallel:
+                alpha = jax.lax.pmax(alpha, axis_name="i")
 
         flux_L = self.equation_manager.get_fluxes_xi(primitives_L, conservatives_L, axis)
         flux_R = self.equation_manager.get_fluxes_xi(primitives_R, conservatives_R, axis)

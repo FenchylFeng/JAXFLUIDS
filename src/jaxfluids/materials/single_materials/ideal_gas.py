@@ -30,7 +30,7 @@ class IdealGas(Material):
         self.R = eos_setup.specific_gas_constant
         self.molar_mass = self.R_universal / self.R
         self.cp = self.gamma / (self.gamma - 1.0) * self.R
-        self.cp_molar = self.cp / self.molar_mass
+        self.cp_molar = self.cp * self.molar_mass
         self.pb = 0.0
 
         self._set_transport_properties()

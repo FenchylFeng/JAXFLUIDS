@@ -306,11 +306,12 @@ class MaterialManager:
         elif self.equation_type == "DIFFUSE-INTERFACE-4EQM":
             if pressure is None:
                 pressure = primitives[self.ids_energy]
+            if partial_densities is None and primitives is not None:
+                partial_densities = primitives[self.s_mass]
             if density is None:
-                density = self.diffuse_4eqm_mixture.get_density(
-                    primitives[self.s_mass])
+                density = self.diffuse_4eqm_mixture.get_density(partial_densities)
             if mass_fractions is None:
-                mass_fractions = primitives[self.s_mass] / density
+                mass_fractions = self.diffuse_4eqm_mixture.get_mass_fractions(partial_densities)
             temperature = self.diffuse_4eqm_mixture.get_temperature_from_density_and_pressure(
                 density,
                 pressure,
@@ -521,7 +522,9 @@ class MaterialManager:
         elif self.diffuse_interface_model in ("5EQM", "Thornber"):
             gamma, _ = self.diffuse_5eqm_mixture.compute_mixture_EOS_params(alpha_i)
         elif self.diffuse_interface_model == "4EQM":
-            raise NotImplementedError
+            if Y_i is None or not self.diffuse_4eqm_mixture.is_ideal_gas_mixture:
+                raise ValueError("4EQM gamma requires ideal gases and mass fractions Y_i.")
+            gamma = 1.0 + 1.0 / self.diffuse_4eqm_mixture.get_ideal_gas_energy_coefficient(Y_i)
         else:
             gamma = self.material.gamma
         return gamma
@@ -571,7 +574,9 @@ class MaterialManager:
                 )
             R = self.diffuse_5eqm_mixture.compute_mixture_specific_gas_constant(Y_i)
         elif self.diffuse_interface_model == "4EQM":
-            raise NotImplementedError
+            if Y_i is None:
+                raise ValueError("4EQM specific gas constant calculation requires mass fractions Y_i.")
+            R = self.diffuse_4eqm_mixture.compute_mixture_specific_gas_constant(Y_i)
         else:
             R = self.material.R
         return R

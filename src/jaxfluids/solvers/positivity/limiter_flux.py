@@ -16,8 +16,10 @@ from jaxfluids.data_types.numerical_setup.conservatives import (
     ConvectiveFluxesSetup, PositivitySetup, HighOrderGodunovSetup)
 from jaxfluids.data_types.numerical_setup.diffuse_interface import DiffuseInterfaceSetup, THINCSetup
 
+from jaxfluids.solvers.convective_fluxes.flux_splitting_scheme import (
+    global_lf_speed_4eqm, make_flux_splitting_stencil)
 from jaxfluids.solvers.convective_fluxes.high_order_godunov import HighOrderGodunov
-from jaxfluids.solvers.riemann_solvers import HLLC, signal_speed_Einfeldt
+from jaxfluids.solvers.riemann_solvers import HLLC, LaxFriedrichs, signal_speed_Einfeldt
 from jaxfluids.stencils.reconstruction.shock_capturing.weno import WENO1
 from jaxfluids.stencils.reconstruction.central.central_2 import CentralSecondOrderReconstruction
 
@@ -50,9 +52,10 @@ class PositivityLimiterFlux:
         self.domain_information = domain_information
         
         positivity_setup = numerical_setup.conservatives.positivity
+        convective_setup = numerical_setup.conservatives.convective_fluxes
         self.positivity_flux_limiter = positivity_setup.flux_limiter
         self.partition_type = positivity_setup.flux_partition
-        self.smooth_eta = getattr(numerical_setup.conservatives.convective_fluxes.godunov, "smooth_eta", 0.01)
+        self.smooth_eta = getattr(convective_setup.godunov, "smooth_eta", 0.01)
         if self.positivity_flux_limiter == "NASA-SMOOTH":
             if self.equation_information.equation_type != "DIFFUSE-INTERFACE-4EQM":
                 raise NotImplementedError("NASA-SMOOTH currently requires ideal-gas 4EQM")
@@ -63,51 +66,17 @@ class PositivityLimiterFlux:
             self.internal_energy_floor = 2*self.eps.pressure * max(
                 float(m.cp/m.gamma/m.R) for m in materials)
         
-        # SETTING UP HIGH-ORDER GODUNOV FLUX SOLVER WITH WENO1
-        _godunov_setup = HighOrderGodunovSetup(
-            riemann_solver=HLLC,
-            signal_speed=signal_speed_Einfeldt,
-            reconstruction_stencil=WENO1,
-            split_reconstruction=None,
-            reconstruction_variable="PRIMITIVE",
-            frozen_state=None,
-            catum_setup=None,
-            is_double_flux=numerical_setup.conservatives.convective_fluxes.is_double_flux,
-        )
-        _convective_fluxes_setup = ConvectiveFluxesSetup(
-            convective_solver=HighOrderGodunov,
-            godunov=_godunov_setup)
-
-        _positivity_setup = PositivitySetup(
-            flux_limiter=None,
-            flux_partition="UNIFORM",
-            is_interpolation_limiter=False,
-            limit_velocity=False,
-            is_thinc_interpolation_limiter=False,
-            is_volume_fraction_limiter=False,
-            is_acdi_flux_limiter=False)
-        
-        _thinc_setup = THINCSetup(
-            is_thinc_reconstruction=False,
-            thinc_type=None,
-            interface_treatment=None,
-            interface_projection=None,
-            interface_parameter=None,
-            volume_fraction_threshold=None)
-
-        _diffuse_interface_setup = DiffuseInterfaceSetup(
-            None, None, False, None,
-            None, _thinc_setup, None)
-
-        self.convective_flux_solver_positive = HighOrderGodunov(
-            convective_fluxes_setup=_convective_fluxes_setup,
-            positivity_setup=_positivity_setup,
-            diffuse_interface_setup=_diffuse_interface_setup,
-            material_manager=material_manager,
-            domain_information=domain_information,
-            equation_manager=equation_manager,
-            diffuse_interface_handler=None,
-            positivity_handler=None)
+        splitting = convective_setup.flux_splitting
+        self.glf_stencil_size = None
+        if (splitting is not None and splitting.flux_splitting == "GLF"
+                and not convective_setup.is_double_flux):
+            stencil = make_flux_splitting_stencil(
+                splitting.reconstruction_stencil, domain_information)
+            self.glf_stencil_size = stencil._stencil_size
+            self.convective_flux_solver_positive = LaxFriedrichs(
+                material_manager, equation_manager, signal_speed=None)
+        else:
+            self.convective_flux_solver_positive = self._make_hllc_fallback(convective_setup.is_double_flux)
         
         self.equation_type = self.equation_information.equation_type
         self.ids_mass = self.equation_information.ids_mass
@@ -154,6 +123,67 @@ class PositivityLimiterFlux:
             [jnp.s_[...,:,nh_cons:-nh_cons+1,:], jnp.s_[...,:,nh_cons-1:-nh_cons,:]],
             [jnp.s_[...,:,:,nh_cons:-nh_cons+1], jnp.s_[...,:,:,nh_cons-1:-nh_cons]],
         ]
+
+    def _make_hllc_fallback(self, is_double_flux: bool) -> HighOrderGodunov:
+        godunov_setup = HighOrderGodunovSetup(
+            riemann_solver=HLLC,
+            signal_speed=signal_speed_Einfeldt,
+            reconstruction_stencil=WENO1,
+            split_reconstruction=None,
+            reconstruction_variable="PRIMITIVE",
+            frozen_state=None,
+            catum_setup=None,
+            is_double_flux=is_double_flux,
+        )
+        convective_setup = ConvectiveFluxesSetup(
+            convective_solver=HighOrderGodunov, godunov=godunov_setup)
+        positivity_setup = PositivitySetup(
+            flux_limiter=None,
+            flux_partition="UNIFORM",
+            is_interpolation_limiter=False,
+            limit_velocity=False,
+            is_thinc_interpolation_limiter=False,
+            is_volume_fraction_limiter=False,
+            is_acdi_flux_limiter=False)
+        thinc_setup = THINCSetup(
+            is_thinc_reconstruction=False,
+            thinc_type=None,
+            interface_treatment=None,
+            interface_projection=None,
+            interface_parameter=None,
+            volume_fraction_threshold=None)
+        diffuse_setup = DiffuseInterfaceSetup(
+            None, None, False, None, None, thinc_setup, None)
+        return HighOrderGodunov(
+            convective_fluxes_setup=convective_setup,
+            positivity_setup=positivity_setup,
+            diffuse_interface_setup=diffuse_setup,
+            material_manager=self.material_manager,
+            domain_information=self.domain_information,
+            equation_manager=self.equation_manager,
+            diffuse_interface_handler=None,
+            positivity_handler=None)
+
+    def _compute_fallback_flux(
+            self, primitives: Array, conservatives: Array, axis: int,
+            curvature: Array | None, ml_setup: MachineLearningSetup | None,
+            frozen_eos: Array | None,
+        ) -> Tuple[Array, Array | None, Array | None]:
+        if self.glf_stencil_size is not None:
+            # Use the high-order stencil to bound the wave speed and the
+            # two cells adjacent to the face for the first-order states.
+            speed = global_lf_speed_4eqm(
+                primitives, axis, self.material_manager, self.equation_information,
+                self.domain_information, self.glf_stencil_size)
+            right, left = self.cons_positivity_slices[axis]
+            return self.convective_flux_solver_positive.solve_riemann_problem_xi(
+                primitives[left], primitives[right], conservatives[left],
+                conservatives[right], axis, dissipation_speed=speed)
+
+        flux, velocity, alpha, *_ = self.convective_flux_solver_positive.compute_flux_xi(
+            primitives, conservatives, axis,
+            curvature=curvature, ml_setup=ml_setup, frozen_eos=frozen_eos)
+        return flux, velocity, alpha
 
     def compute_positivity_preserving_flux(
             self, 
@@ -231,11 +261,8 @@ class PositivityLimiterFlux:
         if self.positivity_flux_limiter == "HAS":
             # TODO NEEDS UPDATE
 
-            flux_xi_convective_pos, *_ = \
-            self.convective_flux_solver_positive.compute_flux_xi(
-                primitives, conservatives,
-                axis, ml_setup,
-            )
+            flux_xi_convective_pos, _, _ = self._compute_fallback_flux(
+                primitives, conservatives, axis, None, ml_setup, None)
 
             # FIRST INTEGRATION CHECK - DENSITY
             U_minus = conservatives[slice_minus] + 2 * lambda_pos * flux_xi_convective
@@ -274,11 +301,8 @@ class PositivityLimiterFlux:
         # NASA   - POSITIVITY FIX ACCORDING TO WONG ET AL. 2021 - BINARY SWITCH BETWEEN HIGH-ORDER AND POSITIVE FLUX
         if self.positivity_flux_limiter in ["SIMPLE", "NASA", "NASA-SMOOTH"]:
             # Evaluate first-order positivity preserving flux
-            flux_xi_convective_pos, u_hat_xi_pos, alpha_hat_xi_pos, *_ \
-            = self.convective_flux_solver_positive.compute_flux_xi(
-                primitives, conservatives, axis,
-                curvature=curvature, ml_setup=ml_setup, frozen_eos=frozen_eos,
-            )
+            flux_xi_convective_pos, u_hat_xi_pos, alpha_hat_xi_pos = self._compute_fallback_flux(
+                primitives, conservatives, axis, curvature, ml_setup, frozen_eos)
 
             if self.equation_type == "TWO-PHASE-LS":
                 # NOTE Volume fraction & apertures are stacked 
