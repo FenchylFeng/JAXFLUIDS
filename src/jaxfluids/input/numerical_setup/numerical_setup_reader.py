@@ -174,14 +174,15 @@ class NumericalSetupReader(SetupReader):
         }
         if godunov is not None:
             supported_speeds = tuple(DICT_SIGNAL_SPEEDS[name] for name in ("ARITHMETIC", "RUSANOV", "DAVIS", "EINFELDT"))
-            supported_solvers = tuple(DICT_RIEMANN_SOLVER[name] for name in
-                                      ("HLLC", "HLL", "RUSANOV", "AUSMP", "LAX-FRIEDRICHS"))
-            is_lax_friedrichs = godunov.riemann_solver is DICT_RIEMANN_SOLVER["LAX-FRIEDRICHS"]
+            lf_names = ("LAX-FRIEDRICHS", "LAX-FRIEDRICHS-AD", "LAX-FRIEDRICHS-SMOOTH")
+            solver_names = ("HLLC", "HLL", "RUSANOV", "AUSMP", *lf_names)
+            supported_solvers = tuple(DICT_RIEMANN_SOLVER[name] for name in solver_names)
+            is_lax_friedrichs = godunov.riemann_solver in tuple(DICT_RIEMANN_SOLVER[name] for name in lf_names)
             required.update({
-                "reconstruction_variable=PRIMITIVE or CHAR-PRIMITIVE with LAX-FRIEDRICHS": (
+                f"reconstruction_variable=PRIMITIVE or CHAR-PRIMITIVE with {', '.join(lf_names)}": (
                     godunov.reconstruction_variable == "PRIMITIVE"
                     or (is_lax_friedrichs and godunov.reconstruction_variable == "CHAR-PRIMITIVE")),
-                "riemann_solver in HLLC, HLL, RUSANOV, AUSMP, LAX-FRIEDRICHS": (
+                f"riemann_solver in {', '.join(solver_names)}": (
                     godunov.riemann_solver in supported_solvers),
                 "signal_speed in ARITHMETIC, RUSANOV, DAVIS, EINFELDT": godunov.signal_speed in supported_speeds,
             })

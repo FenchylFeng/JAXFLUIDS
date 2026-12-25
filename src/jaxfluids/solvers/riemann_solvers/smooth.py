@@ -1,8 +1,10 @@
-"""Optional smooth four-equation fluxes; all state derivatives are retained."""
+"""Optional smooth Riemann fluxes retaining state derivatives."""
 import math
 
+import jax
 import jax.numpy as jnp
 
+from jaxfluids.solvers.riemann_solvers.LaxFriedrichs import LaxFriedrichs
 from jaxfluids.solvers.riemann_solvers.Rusanov import Rusanov
 from jaxfluids.solvers.riemann_solvers.HLL import _normalized_ratio
 
@@ -22,22 +24,60 @@ def smooth_speed(u_l, u_r, c_l, c_r, eta):
                       smooth_abs(u_r, delta)+c_r, delta)
 
 
+class SmoothLaxFriedrichs(LaxFriedrichs):
+    """One smooth spectral bound per direction over all reconstructed faces.
+
+    For N faces, max(s) <= ||s||_p <= N**(1/p) max(s). Choosing p from
+    smooth_eta bounds the global excess by eta even as the grid grows.
+    """
+
+    def __init__(self, *args, smooth_eta=0.01, split_factors=None, **kwargs):
+        super().__init__(*args, split_factors=split_factors, **kwargs)
+        if not math.isfinite(smooth_eta) or smooth_eta <= 0:
+            raise ValueError("smooth_eta must be finite and positive")
+        self.smooth_eta = smooth_eta
+
+    def _global_speed(self, u_L, u_R, c_L, c_R, axis):
+        speed = smooth_speed(u_L, u_R, c_L, c_R, self.smooth_eta)
+        count = speed.size
+        if self.is_parallel:
+            speed, removed = self._exclude_shared_faces(speed, axis, 0.0)
+            count = count * jax.lax.axis_size("i") - removed
+
+        # The scale cancels algebraically. Keep the hard maximum out of AD
+        # while differentiating every term of the normalized power sum.
+        scale = jax.lax.stop_gradient(jnp.max(speed))
+        if self.is_parallel:
+            scale = jax.lax.pmax(scale, "i")
+        power = 2.0 + math.log(count) / math.log1p(self.smooth_eta)
+        total = jnp.sum((speed / scale)**power)
+        if self.is_parallel:
+            total = jax.lax.psum(total, "i")
+        return scale * total**(1.0 / power)
+
+
 class SmoothRusanov(Rusanov):
+    supported_equations = ("DIFFUSE-INTERFACE-4EQM",)
+
     def __init__(self, material_manager, equation_manager, signal_speed,
                  smooth_eta=0.01, **kwargs):
         super().__init__(material_manager, equation_manager, signal_speed, **kwargs)
         if not math.isfinite(smooth_eta) or smooth_eta <= 0:
             raise ValueError("smooth_eta must be finite and positive")
-        if self.equation_type != "DIFFUSE-INTERFACE-4EQM" or self.is_surface_tension:
-            raise NotImplementedError("Smooth fluxes currently support inviscid 4EQM without surface tension")
+        if self.equation_type not in self.supported_equations or self.is_surface_tension:
+            raise NotImplementedError(f"{type(self).__name__} supports {self.supported_equations} without surface tension")
         self.smooth_eta = smooth_eta
 
     def _states(self, left, right, cons_l, cons_r, axis):
         u_l, u_r = left[self.ids_velocity[axis]], right[self.ids_velocity[axis]]
-        c_l = self.material_manager.get_speed_of_sound(
-            pressure=left[self.ids_energy], partial_densities=left[self.s_mass])
-        c_r = self.material_manager.get_speed_of_sound(
-            pressure=right[self.ids_energy], partial_densities=right[self.s_mass])
+        if self.equation_type == "DIFFUSE-INTERFACE-4EQM":
+            c_l = self.material_manager.get_speed_of_sound(
+                pressure=left[self.ids_energy], partial_densities=left[self.s_mass])
+            c_r = self.material_manager.get_speed_of_sound(
+                pressure=right[self.ids_energy], partial_densities=right[self.s_mass])
+        else:
+            c_l = self.material_manager.get_speed_of_sound(primitives=left)
+            c_r = self.material_manager.get_speed_of_sound(primitives=right)
         fl = self.equation_manager.get_fluxes_xi(left, cons_l, axis)
         fr = self.equation_manager.get_fluxes_xi(right, cons_r, axis)
         delta = self.smooth_eta*(0.5*c_l + 0.5*c_r)

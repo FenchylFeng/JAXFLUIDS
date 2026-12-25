@@ -19,7 +19,8 @@ from jaxfluids.data_types.numerical_setup.diffuse_interface import DiffuseInterf
 from jaxfluids.solvers.convective_fluxes.flux_splitting_scheme import (
     global_lf_speed_4eqm, make_flux_splitting_stencil)
 from jaxfluids.solvers.convective_fluxes.high_order_godunov import HighOrderGodunov
-from jaxfluids.solvers.riemann_solvers import HLLC, LaxFriedrichs, signal_speed_Einfeldt
+from jaxfluids.solvers.riemann_solvers import (
+    HLLC, LaxFriedrichs, LaxFriedrichsAD, SigmoidHLLC, signal_speed_Einfeldt)
 from jaxfluids.stencils.reconstruction.shock_capturing.weno import WENO1
 from jaxfluids.stencils.reconstruction.central.central_2 import CentralSecondOrderReconstruction
 
@@ -67,6 +68,11 @@ class PositivityLimiterFlux:
                 float(m.cp/m.gamma/m.R) for m in materials)
         
         splitting = convective_setup.flux_splitting
+        godunov = convective_setup.godunov
+        self.is_lf_godunov = godunov is not None and issubclass(godunov.riemann_solver, LaxFriedrichs)
+        self.velocity_magnitude = (LaxFriedrichsAD.velocity_magnitude
+                                   if godunov is not None and godunov.riemann_solver is LaxFriedrichsAD
+                                   else jnp.abs)
         self.glf_stencil_size = None
         if splitting is not None and splitting.flux_splitting == "GLF":
             stencil = make_flux_splitting_stencil(
@@ -75,7 +81,7 @@ class PositivityLimiterFlux:
             self.convective_flux_solver_positive = LaxFriedrichs(
                 material_manager, equation_manager, signal_speed=None)
         else:
-            self.convective_flux_solver_positive = self._make_hllc_fallback(convective_setup.is_double_flux)
+            self.convective_flux_solver_positive = self._make_godunov_fallback(convective_setup)
         
         self.equation_type = self.equation_information.equation_type
         self.ids_mass = self.equation_information.ids_mass
@@ -123,16 +129,20 @@ class PositivityLimiterFlux:
             [jnp.s_[...,:,:,nh_cons:-nh_cons+1], jnp.s_[...,:,:,nh_cons-1:-nh_cons]],
         ]
 
-    def _make_hllc_fallback(self, is_double_flux: bool) -> HighOrderGodunov:
+    def _make_godunov_fallback(self, convective_setup: ConvectiveFluxesSetup) -> HighOrderGodunov:
+        high_order = convective_setup.godunov
+        use_primary_solver = self.is_lf_godunov or (
+            high_order is not None and high_order.riemann_solver is SigmoidHLLC)
         godunov_setup = HighOrderGodunovSetup(
-            riemann_solver=HLLC,
-            signal_speed=signal_speed_Einfeldt,
+            riemann_solver=high_order.riemann_solver if use_primary_solver else HLLC,
+            signal_speed=high_order.signal_speed if use_primary_solver else signal_speed_Einfeldt,
             reconstruction_stencil=WENO1,
             split_reconstruction=None,
             reconstruction_variable="PRIMITIVE",
             frozen_state=None,
             catum_setup=None,
-            is_double_flux=is_double_flux,
+            smooth_eta=high_order.smooth_eta if use_primary_solver else 0.01,
+            is_double_flux=convective_setup.is_double_flux,
         )
         convective_setup = ConvectiveFluxesSetup(
             convective_solver=HighOrderGodunov, godunov=godunov_setup)
@@ -945,8 +955,12 @@ class PositivityLimiterFlux:
 
         elif self.partition_type == "WAVESPEED":
             speed_of_sound = self.material_manager.get_speed_of_sound(primitives)
-            max_wave_propagation = jnp.max(jnp.abs(primitives[self.vel_slices]) + speed_of_sound, axis=(-1,-2,-3))
-            if self.is_parallel:
+            velocity = self.velocity_magnitude(primitives[self.vel_slices])
+            max_wave_propagation = jnp.max(velocity + speed_of_sound, axis=(-1,-2,-3))
+            if self.is_parallel and self.is_lf_godunov:
+                # Gather only the directional maxima to keep the partition differentiable.
+                max_wave_propagation = jnp.max(jax.lax.all_gather(max_wave_propagation, "i"), axis=0)
+            elif self.is_parallel:
                 max_wave_propagation = jax.lax.pmax(max_wave_propagation, axis_name="i")
 
             one_sigma_axis = sum(max_wave_propagation[axis_id] * one_cell_sizes_halos[axis_id] for axis_id in self.active_axes_indices) / (max_wave_propagation[axis] * one_cell_sizes_halos[axis])

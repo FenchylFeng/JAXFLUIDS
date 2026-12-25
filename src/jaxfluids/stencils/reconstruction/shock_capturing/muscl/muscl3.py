@@ -99,6 +99,38 @@ class VANALBADA(MUSCL3):
     def __init__(self, nh: int, inactive_axes: List, **kwargs) -> None:
         super().__init__(nh, inactive_axes, limiter="VANALBADA", **kwargs)
 
+
+class SmoothVanAlbada(VANALBADA):
+    """Symmetric Van Albada slope with a C2 same-sign gate on uniform grids."""
+
+    slope_floor = 1e-4
+
+    def __init__(self, nh, inactive_axes, slope_floor_exponent=1.5,
+                 is_mesh_stretching=None, **kwargs):
+        if is_mesh_stretching is not None and any(is_mesh_stretching):
+            raise NotImplementedError("VANALBADA-SMOOTH requires a uniform mesh")
+        super().__init__(nh, inactive_axes, **kwargs)
+        self.slope_floor_exponent = slope_floor_exponent
+
+    def reconstruct_xi(self, buffer, axis, j, dx=None, **kwargs):
+        if dx is None:
+            raise ValueError("VANALBADA-SMOOTH requires the cell spacing dx")
+        outer, center, inner = (buffer[s] for s in self.s_[j][axis])
+        # Both sides use differences oriented toward the face.
+        upwind, central = center - outer, inner - center
+        delta = self.slope_floor * dx**self.slope_floor_exponent
+
+        # The common scale cancels analytically. Removing its tangent keeps
+        # the max/abs tie out of AD and the normalized denominator at least 1.
+        scale = jax.lax.stop_gradient(jnp.maximum(delta, jnp.maximum(abs(upwind), abs(central))))
+        a, b, d = upwind / scale, central / scale, delta / scale
+        slope = scale * (a * b) * (a + b) / (a**2 + b**2 + d**2)
+
+        fraction = jnp.clip((upwind / delta) * (central / delta), 0., 1.)
+        gate = fraction**3 * (10. + fraction * (-15. + 6. * fraction))
+        return center + .5 * gate * slope
+
+
 class VANLEER(MUSCL3):
 
     def __init__(self, nh: int, inactive_axes: List, **kwargs) -> None:

@@ -12,7 +12,8 @@ from jaxfluids.config import precision
 from jaxfluids.solvers.convective_fluxes.artificial_viscosity import ArtificialViscosity
 from jaxfluids.solvers.convective_fluxes.flux_splitting_scheme import (
     global_lf_speed_4eqm, make_flux_splitting_stencil)
-from jaxfluids.solvers.riemann_solvers.LaxFriedrichs import LaxFriedrichs
+from jaxfluids.solvers.riemann_solvers.LaxFriedrichs import LaxFriedrichs, LaxFriedrichsAD
+from jaxfluids.solvers.riemann_solvers.smooth import SmoothLaxFriedrichs
 from jaxfluids.materials import DICT_MATERIAL
 from jaxfluids.diffuse_interface.molecular_diffusion import FickDiffusion, MolecularDiffusion
 from jaxfluids.levelset.geometry.mask_functions import compute_fluid_masks, compute_cut_cell_mask_sign_change_based
@@ -109,6 +110,12 @@ def compute_time_step_size(
         godunov = numerical_setup.conservatives.convective_fluxes.godunov
         splitting = numerical_setup.conservatives.convective_fluxes.flux_splitting
         is_global_lf_split = splitting is not None and splitting.flux_splitting == "GLF"
+        is_smooth_lf = godunov is not None and godunov.riemann_solver is SmoothLaxFriedrichs
+        is_ad_lf = godunov is not None and godunov.riemann_solver is LaxFriedrichsAD
+        differentiable_lf = is_smooth_lf or is_ad_lf
+        magnitude = LaxFriedrichsAD.velocity_magnitude if is_ad_lf else jnp.abs
+        is_4eqm_glf = equation_type == "DIFFUSE-INTERFACE-4EQM" and (
+            is_global_lf_split or (godunov is not None and godunov.riemann_solver is LaxFriedrichs))
         # Cover the additional smooth LLF wave speed in the cell CFL bound.
         velocity_factor = 1.0
         smooth_factor = 1.0
@@ -122,16 +129,13 @@ def compute_time_step_size(
                 velocity_factor = smooth_factor = 3.0+1.5*godunov.smooth_eta
         for i in domain_information.active_axes_indices:
             id_vel = equation_information.ids_velocity[i]
-            abs_velocity += (velocity_factor*jnp.abs(primitives[id_vel,...,nhx,nhy,nhz]) + smooth_factor*speed_of_sound)
+            abs_velocity += (velocity_factor*magnitude(primitives[id_vel,...,nhx,nhy,nhz]) + smooth_factor*speed_of_sound)
             if levelset_model:
                 abs_velocity *= mask_real[..., nhx_,nhy_,nhz_]
         dt = min_cell_size / (jnp.max(abs_velocity) + EPS)
 
         advective_rate = abs_velocity / min_cell_size
-        if (active_physics_setup.is_convective_flux
-                and equation_type == "DIFFUSE-INTERFACE-4EQM"
-                and (is_global_lf_split
-                     or (godunov is not None and godunov.riemann_solver is LaxFriedrichs))):
+        if active_physics_setup.is_convective_flux and (differentiable_lf or is_4eqm_glf):
             if is_global_lf_split:
                 stencil = make_flux_splitting_stencil(
                     splitting.reconstruction_stencil, domain_information)
@@ -148,8 +152,15 @@ def compute_time_step_size(
                     states = primitives[(..., *slices)]
                     velocity = states[equation_information.ids_velocity[axis]]
                     sound_speed = material_manager.get_speed_of_sound(states)
-                    max_speed = jnp.max(jnp.abs(velocity) + sound_speed)
-                    if domain_information.is_parallel:
+                    max_speed = jnp.max(magnitude(velocity) + sound_speed)
+                    if is_smooth_lf:
+                        # Local smoothing adds <= 1.5 eta max(c), then the
+                        # global p-norm adds at most eta times the local bound.
+                        eta = godunov.smooth_eta
+                        max_speed *= (1.0 + 1.5*eta) * (1.0 + eta)
+                    if domain_information.is_parallel and differentiable_lf:
+                        max_speed = jnp.max(jax.lax.all_gather(max_speed, "i"))
+                    elif domain_information.is_parallel:
                         max_speed = jax.lax.pmax(max_speed, axis_name="i")
                 advective_rate += max_speed / min_dx
             dt = 1.0 / (advective_rate + EPS)
@@ -215,7 +226,10 @@ def compute_time_step_size(
 
         # PARALLEL
         if domain_information.is_parallel:
-            dt = jax.lax.pmin(dt, axis_name="i")
+            if differentiable_lf:
+                dt = jnp.min(jax.lax.all_gather(dt, "i"))
+            else:
+                dt = jax.lax.pmin(dt, axis_name="i")
 
         CFL = numerical_setup.conservatives.time_integration.CFL
         dt *= CFL

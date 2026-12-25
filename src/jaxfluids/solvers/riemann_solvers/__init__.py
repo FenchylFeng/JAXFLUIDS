@@ -1,4 +1,4 @@
-from jaxfluids.solvers.riemann_solvers.LaxFriedrichs import LaxFriedrichs
+from jaxfluids.solvers.riemann_solvers.LaxFriedrichs import LaxFriedrichs, LaxFriedrichsAD
 from jaxfluids.solvers.riemann_solvers.HLL import HLL
 from jaxfluids.solvers.riemann_solvers.HLLC import HLLC
 from jaxfluids.solvers.riemann_solvers.HLLC_simplealpha import HLLC_SIMPLEALPHA
@@ -6,7 +6,7 @@ from jaxfluids.solvers.riemann_solvers.HLLCLM import HLLCLM
 from jaxfluids.solvers.riemann_solvers.Rusanov import Rusanov
 from jaxfluids.solvers.riemann_solvers.AUSMP import AUSMP
 from jaxfluids.solvers.riemann_solvers.CATUM import CATUM
-from jaxfluids.solvers.riemann_solvers.smooth import SmoothRusanov, SmoothHLL, SmoothHLLC
+from jaxfluids.solvers.riemann_solvers.smooth import SmoothRusanov, SmoothHLL, SmoothHLLC, SmoothLaxFriedrichs
 from jaxfluids.solvers.riemann_solvers.sigmoid_hllc import SigmoidHLLC
 
 from jaxfluids.solvers.riemann_solvers.signal_speeds import (
@@ -18,6 +18,8 @@ from jaxfluids.solvers.riemann_solvers.signal_speeds import (
 DICT_RIEMANN_SOLVER ={
     'HLLC-SIGMOID': SigmoidHLLC,
     'LAX-FRIEDRICHS': LaxFriedrichs,
+    'LAX-FRIEDRICHS-AD': LaxFriedrichsAD,
+    'LAX-FRIEDRICHS-SMOOTH': SmoothLaxFriedrichs,
     'HLL': HLL,
     'HLLC': HLLC,
     'HLLC_SIMPLEALPHA': HLLC_SIMPLEALPHA,

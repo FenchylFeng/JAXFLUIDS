@@ -88,6 +88,7 @@ class HighOrderGodunov(ConvectiveFluxSolver):
             signal_speed=godunov_setup.signal_speed,
             catum_setup=godunov_setup.catum_setup,
             smooth_eta=godunov_setup.smooth_eta,
+            split_factors=domain_information.split_factors,
             is_parallel=domain_information.is_parallel)
 
         reconstruction_stencil = godunov_setup.reconstruction_stencil

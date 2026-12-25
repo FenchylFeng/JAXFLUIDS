@@ -3,7 +3,7 @@ from typing import Dict
 from jaxfluids.stencils.spatial_reconstruction import SpatialReconstruction
 
 from jaxfluids.stencils.reconstruction.shock_capturing.muscl.muscl3 import (
-    KOREN, MC, MINMOD, SUPERBEE, VANALBADA, VANLEER
+    KOREN, MC, MINMOD, SUPERBEE, VANALBADA, VANLEER, SmoothVanAlbada
 )
 from jaxfluids.stencils.reconstruction.shock_capturing.muscl.muscl3_adap import (
     KORENADAP, MCADAP, MINMODADAP, SUPERBEEADAP, VANALBADAADAP, VANLEERADAP
@@ -18,6 +18,7 @@ MUSCL_DICT: Dict[str, SpatialReconstruction] = {
     "MINMOD":           MINMOD,
     "SUPERBEE":         SUPERBEE,
     "VANALBADA":        VANALBADA,
+    "VANALBADA-SMOOTH": SmoothVanAlbada,
     "VANLEER":          VANLEER,
     "KOREN-ADAP":       KORENADAP,
     "MC-ADAP":          MCADAP,

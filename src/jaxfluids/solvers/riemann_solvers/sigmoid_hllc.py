@@ -1,4 +1,4 @@
-"""Experimental sigmoid HLLC for positive-density/pressure 4EQM states.
+"""Experimental sigmoid HLLC for positive-density/pressure 4EQM and 5EQM states.
 
 Original HLLC and HLLC-SMOOTH are unchanged. This changes the numerical flux,
 including contact diffusion, and is not a global positivity guarantee.
@@ -21,6 +21,7 @@ def softplus_max(left, right, h):
 
 class SigmoidHLLC(SmoothHLL):
     default_smooth_eta = 0.2
+    supported_equations = ("DIFFUSE-INTERFACE-4EQM", "DIFFUSE-INTERFACE-5EQM")
 
     def __init__(self, *args, smooth_eta=0.2, **kwargs):
         super().__init__(*args, smooth_eta=smooth_eta, **kwargs)
@@ -39,8 +40,7 @@ class SigmoidHLLC(SmoothHLL):
         br = softplus_max(sr, 0.0, h)
         return sl, sr, bl, br
 
-    def _solve_riemann_problem_xi_diffuse_four_equation(
-            self, primitives_L, primitives_R, conservatives_L, conservatives_R, axis, **kwargs):
+    def _solve_diffuse(self, primitives_L, primitives_R, conservatives_L, conservatives_R, axis):
         ul, ur, cl, cr, fl, fr, h = self._states(
             primitives_L, primitives_R, conservatives_L, conservatives_R, axis)
         sl, sr, bl, br = self._waves(primitives_L, primitives_R, ul, ur, cl, cr, h)
@@ -61,6 +61,10 @@ class SigmoidHLLC(SmoothHLL):
             correction[self.ids_velocity[axis]] *= speed
             for index in self.velocity_minor[axis]:
                 correction[index] *= p[index]
+            if self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+                # The HLLC alpha star state uses the same compression
+                # factor as the partial densities. u_hat supplies its source.
+                correction.extend(p[self.s_volume_fraction])
             return physical_flux + (bound*factor)*jnp.stack(correction), u+bound*factor
 
         fls, vl = star(primitives_L, conservatives_L, rhol, ul, sl, bl, fl)
@@ -73,3 +77,11 @@ class SigmoidHLLC(SmoothHLL):
         diffusion = 0.5*(jnp.hypot(contact, h)-silu_abs(contact, h))
         flux = wl*fls + wr*frs - diffusion*(conservatives_R-conservatives_L)
         return flux, wl*vl+wr*vr, None
+
+    def _solve_riemann_problem_xi_diffuse_four_equation(
+            self, primitives_L, primitives_R, conservatives_L, conservatives_R, axis, **kwargs):
+        return self._solve_diffuse(primitives_L, primitives_R, conservatives_L, conservatives_R, axis)
+
+    def _solve_riemann_problem_xi_diffuse_five_equation(
+            self, primitives_L, primitives_R, conservatives_L, conservatives_R, axis, **kwargs):
+        return self._solve_diffuse(primitives_L, primitives_R, conservatives_L, conservatives_R, axis)
