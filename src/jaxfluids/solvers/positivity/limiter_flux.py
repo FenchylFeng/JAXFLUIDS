@@ -20,7 +20,7 @@ from jaxfluids.solvers.convective_fluxes.flux_splitting_scheme import (
     global_lf_speed_4eqm, make_flux_splitting_stencil)
 from jaxfluids.solvers.convective_fluxes.high_order_godunov import HighOrderGodunov
 from jaxfluids.solvers.riemann_solvers import (
-    HLLC, LaxFriedrichs, LaxFriedrichsAD, SigmoidHLLC, signal_speed_Einfeldt)
+    HLLC, LaxFriedrichs, LaxFriedrichsAD, SigmoidHLLC, SmoothHLLC, SmoothRusanov, signal_speed_Einfeldt)
 from jaxfluids.stencils.reconstruction.shock_capturing.weno import WENO1
 from jaxfluids.stencils.reconstruction.central.central_2 import CentralSecondOrderReconstruction
 
@@ -131,7 +131,10 @@ class PositivityLimiterFlux:
 
     def _make_godunov_fallback(self, convective_setup: ConvectiveFluxesSetup) -> HighOrderGodunov:
         high_order = convective_setup.godunov
-        use_primary_solver = self.is_lf_godunov or (
+        smooth_five = (self.equation_information.equation_type == "DIFFUSE-INTERFACE-5EQM"
+                       and high_order is not None
+                       and high_order.riemann_solver in (SmoothRusanov, SmoothHLLC))
+        use_primary_solver = self.is_lf_godunov or smooth_five or (
             high_order is not None and high_order.riemann_solver is SigmoidHLLC)
         godunov_setup = HighOrderGodunovSetup(
             riemann_solver=high_order.riemann_solver if use_primary_solver else HLLC,

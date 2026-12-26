@@ -57,7 +57,7 @@ class SmoothLaxFriedrichs(LaxFriedrichs):
 
 
 class SmoothRusanov(Rusanov):
-    supported_equations = ("DIFFUSE-INTERFACE-4EQM",)
+    supported_equations = ("DIFFUSE-INTERFACE-4EQM", "DIFFUSE-INTERFACE-5EQM")
 
     def __init__(self, material_manager, equation_manager, signal_speed,
                  smooth_eta=0.01, **kwargs):
@@ -91,9 +91,14 @@ class SmoothRusanov(Rusanov):
         return (0.5*fl + 0.5*fr - (0.5*alpha)*(conservatives_R-conservatives_L),
                 0.5*u_l + 0.5*u_r, None)
 
+    # Both models diffuse every conservative component, including alpha in 5EQM.
+    _solve_riemann_problem_xi_diffuse_five_equation = _solve_riemann_problem_xi_diffuse_four_equation
+
 
 class SmoothHLL(SmoothRusanov):
     """HLL with smooth Einfeldt bounds, including the sonic transitions."""
+    supported_equations = ("DIFFUSE-INTERFACE-4EQM",)
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if self.signal_speed.__name__ != 'signal_speed_Einfeldt':
@@ -137,6 +142,8 @@ class SmoothHLLC(SmoothHLL):
     simply smoothing the upwind selector would introduce a downwind component
     at a moving material contact. Equal states retain the physical flux.
     """
+    supported_equations = SmoothRusanov.supported_equations
+
     def _solve_riemann_problem_xi_diffuse_four_equation(
             self, primitives_L, primitives_R, conservatives_L, conservatives_R, axis, **kwargs):
         u_l, u_r, c_l, c_r, fl, fr, delta = self._states(
@@ -160,6 +167,9 @@ class SmoothHLLC(SmoothHLL):
             correction[self.ids_velocity[axis]] *= raw_speed
             for index in self.velocity_minor[axis]:
                 correction[index] *= primitives[index]
+            if self.equation_type == "DIFFUSE-INTERFACE-5EQM":
+                # Match alpha's star compression to the face velocity used by its source.
+                correction.extend(primitives[self.s_volume_fraction])
             return physical_flux + (bound*factor)*jnp.stack(correction), u+bound*factor
 
         fl_star, vl = star(primitives_L, conservatives_L, rho_l, u_l, sl_raw, sl, fl)
@@ -173,3 +183,5 @@ class SmoothHLLC(SmoothHLL):
         flux = (wl*fl_star + wr*fr_star
                 - contact_diffusion*(conservatives_R-conservatives_L))
         return flux, wl*vl+wr*vr, None
+
+    _solve_riemann_problem_xi_diffuse_five_equation = _solve_riemann_problem_xi_diffuse_four_equation
